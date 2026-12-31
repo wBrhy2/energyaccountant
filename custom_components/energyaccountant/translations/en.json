@@ -1,0 +1,35 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up EnergyAccountant",
+        "description": "Add the EnergyAccountant hub to this Home Assistant instance. Profiles are managed from the sidebar panel."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "EnergyAccountant is already configured."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "power": {
+        "name": "Power"
+      },
+      "energy": {
+        "name": "Energy"
+      },
+      "reference_power": {
+        "name": "Reference power"
+      },
+      "modeled_power": {
+        "name": "Modeled power"
+      },
+      "residual_power": {
+        "name": "Residual power"
+      },
+      "residual_status": {
+        "name": "Residual status"
+      }
+    }
+  }
+}
