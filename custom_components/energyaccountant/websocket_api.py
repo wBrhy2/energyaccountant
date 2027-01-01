@@ -18,6 +18,7 @@ from .const import (
 )
 from .core.categories import list_category_definitions
 from .core.profile import profile_ownership, profile_to_public, revision_config
+from .core.rating import compare_power_to_rating
 from .core.schema import ProfileConfigError, analyze_typed_config
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,6 +34,7 @@ def _profile_summary(manager: Any, profile_id: str) -> dict[str, Any] | None:
         return None
     accounter = manager.get_accounter(profile_id)
     config = profile.get("config") or {}
+    status = manager.get_status(profile_id)
     return {
         "id": profile.get("id"),
         "type": profile.get("type"),
@@ -43,11 +45,16 @@ def _profile_summary(manager: Any, profile_id: str) -> dict[str, Any] | None:
         "revision": profile.get("revision"),
         "revision_count": len(profile.get("revisions") or []),
         "category": profile_to_public(profile).get("category"),
+        "rating": profile_to_public(profile).get("rating"),
+        "rating_check": compare_power_to_rating(
+            status.power_w if status.available else None,
+            profile.get("rating"),
+        ),
         "effective_from": profile.get("effective_from"),
         "updated_at": profile.get("updated_at"),
         "created_at": profile.get("created_at"),
         "breakdown_axis_id": config.get("breakdown_axis_id"),
-        "status": manager.get_status(profile_id).as_dict(),
+        "status": status.as_dict(),
         "energy_kwh": manager.profile_energy_kwh(profile_id),
         "generation": accounter.generation if accounter is not None else None,
     }
@@ -59,7 +66,12 @@ def _profile_payload(manager: Any, profile_id: str) -> dict[str, Any] | None:
         return None
     public = profile_to_public(profile)
     accounter = manager.get_accounter(profile_id)
-    public["status"] = manager.get_status(profile_id).as_dict()
+    status = manager.get_status(profile_id)
+    public["status"] = status.as_dict()
+    public["rating_check"] = compare_power_to_rating(
+        status.power_w if status.available else None,
+        profile.get("rating"),
+    )
     public["energy_kwh"] = manager.profile_energy_kwh(profile_id)
     public["generation"] = accounter.generation if accounter is not None else None
     if accounter is not None:
@@ -116,6 +128,14 @@ def async_register_commands(hass: HomeAssistant) -> None:
         websocket_get_calibration_proposal,
         websocket_approve_calibration_proposal,
         websocket_reject_calibration_proposal,
+        websocket_start_evaluation,
+        websocket_stop_evaluation,
+        websocket_get_evaluation,
+        websocket_confirm_evaluation,
+        websocket_apply_evaluation,
+        websocket_list_learning,
+        websocket_apply_learning,
+        websocket_get_detected_activity,
     ]
     for command in commands:
         websocket_api.async_register_command(hass, command)
@@ -204,6 +224,7 @@ async def websocket_get_revision(
         vol.Optional("enabled"): bool,
         vol.Optional("organization"): dict,
         vol.Optional("category"): vol.Any(None, dict),
+        vol.Optional("rating"): vol.Any(None, dict),
         vol.Optional("config"): dict,
         vol.Optional("profile_type"): vol.In(
             [PROFILE_TYPE_TABLE, PROFILE_TYPE_EXTERNAL_ENERGY, PROFILE_TYPE_ESTIMATOR]
@@ -280,7 +301,7 @@ async def websocket_save_profile(
                 )
                 return
         kwargs: dict[str, Any] = {}
-        for field in ("name", "enabled", "organization", "category"):
+        for field in ("name", "enabled", "organization", "category", "rating"):
             if field in msg:
                 kwargs[field] = msg[field]
         if "config" in msg:
@@ -323,6 +344,7 @@ async def websocket_save_profile(
             enabled=msg.get("enabled", True),
             organization=msg.get("organization"),
             category=msg.get("category"),
+            rating=msg.get("rating"),
             config=normalized,
             profile_type=profile_type,
         )
@@ -548,6 +570,10 @@ async def websocket_get_settings(
         vol.Required("type"): "energyaccountant/save_settings",
         vol.Optional("reference_power_entity"): vol.Any(None, str),
         vol.Optional("reference_energy_entity"): vol.Any(None, str),
+        vol.Optional("electrical_system"): vol.Any(None, str),
+        vol.Optional("custom_voltages"): vol.Any(
+            None, [vol.Any(int, float, str)]
+        ),
         vol.Optional("tariff_reuse_thermalaccountant"): bool,
         vol.Optional("tariff"): dict,
     }
@@ -564,6 +590,8 @@ async def websocket_save_settings(
     for field in (
         "reference_power_entity",
         "reference_energy_entity",
+        "electrical_system",
+        "custom_voltages",
         "tariff_reuse_thermalaccountant",
         "tariff",
     ):
@@ -1123,3 +1151,207 @@ async def websocket_reject_calibration_proposal(
         connection.send_error(msg["id"], "invalid_state", str(exc))
         return
     connection.send_result(msg["id"], {"proposal": proposal})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/start_evaluation",
+        vol.Required("profile_id"): str,
+        vol.Optional("plan_id"): vol.Any(None, str),
+        vol.Optional("duration_s"): vol.Any(
+            None, vol.All(vol.Coerce(float), vol.Range(min=0.1, max=86400))
+        ),
+    }
+)
+@websocket_api.async_response
+async def websocket_start_evaluation(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        session = await manager.async_start_evaluation(
+            msg["profile_id"],
+            plan_id=msg.get("plan_id"),
+            duration_s=msg.get("duration_s"),
+        )
+    except KeyError:
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
+        return
+    except ValueError as exc:
+        connection.send_error(msg["id"], "invalid_format", str(exc))
+        return
+    connection.send_result(msg["id"], {"session": session})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/stop_evaluation",
+        vol.Required("profile_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_stop_evaluation(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        result = await manager.async_stop_evaluation(msg["profile_id"])
+    except KeyError:
+        connection.send_error(msg["id"], "not_found", "No active evaluation for this device")
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/get_evaluation",
+        vol.Required("profile_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_get_evaluation(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    connection.send_result(msg["id"], manager.get_evaluation(msg["profile_id"]))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/confirm_evaluation",
+        vol.Required("profile_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_confirm_evaluation(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        session = manager.confirm_evaluation(msg["profile_id"])
+    except ValueError as exc:
+        connection.send_error(msg["id"], "invalid_state", str(exc))
+        return
+    connection.send_result(msg["id"], {"session": session})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/apply_evaluation",
+        vol.Required("profile_id"): str,
+        vol.Optional("apply_cells", default=True): bool,
+        vol.Optional("apply_rating", default=False): bool,
+        vol.Optional("replace_cells", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def websocket_apply_evaluation(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        updated = await manager.async_apply_evaluation(
+            msg["profile_id"],
+            apply_cells=bool(msg.get("apply_cells", True)),
+            apply_rating=bool(msg.get("apply_rating", False)),
+            replace_cells=bool(msg.get("replace_cells", False)),
+        )
+    except KeyError:
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
+        return
+    except ValueError as exc:
+        connection.send_error(msg["id"], "invalid_format", str(exc))
+        return
+    connection.send_result(
+        msg["id"],
+        {"profile": _profile_payload(manager, updated["id"])},
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/list_learning",
+        vol.Optional("profile_id"): vol.Any(None, str),
+    }
+)
+@websocket_api.async_response
+async def websocket_list_learning(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    snapshot = manager.learning_snapshot()
+    profile_id = msg.get("profile_id")
+    if profile_id:
+        transitions = snapshot.get("transitions", {})
+        evaluations = snapshot.get("evaluations", {})
+        snapshot = {
+            "transitions": {profile_id: transitions.get(profile_id)} if profile_id in transitions else {},
+            "evaluations": {profile_id: evaluations.get(profile_id)} if profile_id in evaluations else {},
+        }
+    connection.send_result(msg["id"], snapshot)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/apply_learning",
+        vol.Required("profile_id"): str,
+        vol.Optional("state_ids"): vol.Any(None, [str]),
+    }
+)
+@websocket_api.async_response
+async def websocket_apply_learning(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        updated = await manager.async_apply_learning(
+            msg["profile_id"], msg.get("state_ids")
+        )
+    except KeyError:
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
+        return
+    except ValueError as exc:
+        connection.send_error(msg["id"], "invalid_format", str(exc))
+        return
+    connection.send_result(
+        msg["id"],
+        {"profile": _profile_payload(manager, updated["id"])},
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/get_detected_activity",
+        vol.Optional("profile_id"): vol.Any(None, str),
+    }
+)
+@websocket_api.async_response
+async def websocket_get_detected_activity(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    connection.send_result(msg["id"], manager.list_detected_activity(msg.get("profile_id")))

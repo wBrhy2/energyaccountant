@@ -52,6 +52,7 @@ from .core.calibration import (
     validate_parameters,
 )
 from .core.categories import category_public
+from .core.electrical import available_voltages, electrical_settings_public, normalize_electrical_settings
 from .core.evaluator import EvaluationResult, breakdown_level_from_result, evaluate
 from .core.history import EnergySample, PowerSample, StateSample, build_training_windows
 from .core.profile import (
@@ -61,6 +62,7 @@ from .core.profile import (
     profile_ownership,
     update_profile,
 )
+from .core.rating import compare_power_to_rating, normalize_rating, rating_public
 from .core.reconciliation import SeriesInput, buckets_from_statistics_rows, reconcile_period
 from .core.residual import LoadPower, ResidualResult, compute_residual
 from .core.schema import (
@@ -84,6 +86,7 @@ from .core.tariff import (
 from .core.trainer import train_table_profile
 from .core.units import ENERGY_TO_WH, energy_to_wh, power_to_watts, to_float
 from .heat_source_provider import build_heat_source_description
+from .learning import LearningManager
 from .managers.config_sync import ConfigSyncManager
 from .providers import ProviderRegistry, ProviderSnapshot
 from .tariff_link import read_tariff_provider, state_getter
@@ -191,6 +194,8 @@ class EnergyAccountantManager:
         self._provider_snapshots: dict[str, ProviderSnapshot] = {}
         self._config_sync = ConfigSyncManager(self)
         self._config_sync_dirty = False
+        self._learning_data: dict[str, Any] = {"evaluations": {}, "transitions": {}}
+        self._learning = LearningManager(self)
         self._tick_unsub: Callable[[], None] | None = None
         self._provider_tick_unsub: Callable[[], None] | None = None
         self._shutting_down = False
@@ -209,6 +214,10 @@ class EnergyAccountantManager:
         self._automation_proposals = copy.deepcopy(document.get("automation_proposals") or [])
         self._automations = copy.deepcopy(document.get("automations") or {})
         self._tariff_sync = copy.deepcopy(document.get("tariff_sync") or {})
+        stored_learning = document.get("learning") or {}
+        self._learning_data = copy.deepcopy(stored_learning) if isinstance(stored_learning, dict) else {}
+        self._learning_data.setdefault("evaluations", {})
+        self._learning_data.setdefault("transitions", {})
         self._savings_last_mono = {}
         self._automation_running_cache = {}
         stored_evidence = document.get("calibration_evidence") or {}
@@ -230,6 +239,7 @@ class EnergyAccountantManager:
         self._subscribe_reference()
         for profile_id in list(self._profiles):
             self._start_profile(profile_id)
+        self._learning.start()
         self._tick_unsub = async_track_time_interval(
             self.hass,
             self._async_tick,
@@ -252,6 +262,7 @@ class EnergyAccountantManager:
         if self._provider_tick_unsub is not None:
             self._provider_tick_unsub()
             self._provider_tick_unsub = None
+        await self._learning.async_stop()
         now = self.clock()
         for profile_id, accounter in self._accounters.items():
             profile = self._profiles.get(profile_id)
@@ -285,6 +296,7 @@ class EnergyAccountantManager:
             "automation_proposals": copy.deepcopy(self._automation_proposals),
             "automations": copy.deepcopy(self._automations),
             "tariff_sync": copy.deepcopy(self._tariff_sync),
+            "learning": copy.deepcopy(self._learning_data),
         }
 
     def _schedule_save(self) -> None:
@@ -392,14 +404,28 @@ class EnergyAccountantManager:
                     if isinstance(value, (list, tuple))
                     else []
                 )
+            elif key in ("electrical_system", "custom_voltages"):
+                continue
             else:
                 new_value = copy.deepcopy(value)
             if self._settings.get(key) != new_value:
                 self._settings[key] = new_value
                 changed = True
+        if "electrical_system" in changes or "custom_voltages" in changes:
+            system, custom = normalize_electrical_settings(
+                changes.get("electrical_system", self._settings.get("electrical_system")),
+                changes.get("custom_voltages", self._settings.get("custom_voltages")),
+            )
+            if self._settings.get("electrical_system") != system:
+                self._settings["electrical_system"] = system
+                changed = True
+            if self._settings.get("custom_voltages") != custom:
+                self._settings["custom_voltages"] = custom
+                changed = True
         if changed:
             if tariff_changed and self._settings.get("tariff_reuse_thermalaccountant"):
                 self._refresh_tariff_sync()
+            self._learning.refresh()
             self._schedule_save()
         return copy.deepcopy(self._settings)
 
@@ -1012,14 +1038,22 @@ class EnergyAccountantManager:
         enabled: Any = True,
         organization: Any = None,
         category: Any = None,
+        rating: Any = None,
         config: Any,
         profile_type: str = PROFILE_TYPE_TABLE,
     ) -> dict[str, Any]:
+        checked_rating = None
+        if rating is not None:
+            checked_rating = normalize_rating(
+                rating,
+                available_voltages=available_voltages(self._settings),
+            )
         profile = new_profile(
             name=name,
             enabled=enabled,
             organization=organization,
             category=category,
+            rating=checked_rating,
             config=config,
             profile_type=profile_type,
         )
@@ -1034,6 +1068,7 @@ class EnergyAccountantManager:
             self._refresh_and_reapply()
         self._start_profile(profile_id)
         self._refresh_heat_source_devices()
+        self._learning.refresh()
         self._emit_global("added", profile_id)
         self._schedule_save()
         return profile
@@ -1046,6 +1081,7 @@ class EnergyAccountantManager:
         enabled: Any = _UNSET,
         organization: Any = _UNSET,
         category: Any = _UNSET,
+        rating: Any = _UNSET,
         config: Any = _UNSET,
     ) -> dict[str, Any]:
         profile = self._profiles.get(profile_id)
@@ -1087,6 +1123,11 @@ class EnergyAccountantManager:
             kwargs["organization"] = organization
         if category is not _UNSET:
             kwargs["category"] = category
+        if rating is not _UNSET:
+            kwargs["rating"] = normalize_rating(
+                rating,
+                available_voltages=available_voltages(self._settings),
+            )
         if normalized_config is not _UNSET:
             kwargs["config"] = normalized_config
 
@@ -1114,6 +1155,7 @@ class EnergyAccountantManager:
             self._notify_profile(profile_id)
 
         self._refresh_heat_source_devices()
+        self._learning.refresh()
         self._emit_global("updated", profile_id)
         self._schedule_save()
         return updated
@@ -1135,11 +1177,13 @@ class EnergyAccountantManager:
         if profile.get("enabled", True):
             self._close_interval(profile_id)
         self._unsubscribe_profile(profile_id)
+        await self._learning.async_forget_profile(profile_id)
         self._profiles.pop(profile_id, None)
         self._accounters.pop(profile_id, None)
         self._status.pop(profile_id, None)
         self._profile_listeners.pop(profile_id, None)
         self._refresh_heat_source_devices()
+        self._learning.refresh()
         self._emit_global("removed", profile_id)
         self._schedule_save()
 
@@ -1201,6 +1245,8 @@ class EnergyAccountantManager:
         *,
         reference_power_entity: Any = _UNSET,
         reference_energy_entity: Any = _UNSET,
+        electrical_system: Any = _UNSET,
+        custom_voltages: Any = _UNSET,
         tariff_reuse_thermalaccountant: Any = _UNSET,
         tariff: Any = _UNSET,
     ) -> dict[str, Any]:
@@ -1218,6 +1264,24 @@ class EnergyAccountantManager:
                 normalized = None
             if self._settings.get(key) != normalized:
                 self._settings[key] = normalized
+                changed = True
+        if electrical_system is not _UNSET or custom_voltages is not _UNSET:
+            current_system = (
+                self._settings.get("electrical_system")
+                if electrical_system is _UNSET
+                else electrical_system
+            )
+            current_custom = (
+                self._settings.get("custom_voltages")
+                if custom_voltages is _UNSET
+                else custom_voltages
+            )
+            system, custom = normalize_electrical_settings(current_system, current_custom)
+            if self._settings.get("electrical_system") != system:
+                self._settings["electrical_system"] = system
+                changed = True
+            if self._settings.get("custom_voltages") != custom:
+                self._settings["custom_voltages"] = custom
                 changed = True
         tariff_changed = False
         if tariff_reuse_thermalaccountant is not _UNSET:
@@ -1245,6 +1309,7 @@ class EnergyAccountantManager:
             self._settings.setdefault("reference_power_entity", None)
             self._settings.setdefault("reference_energy_entity", None)
             self._subscribe_reference()
+            self._learning.refresh()
             self._notify_residual()
             if tariff_changed:
                 self._refresh_tariff_sync()
@@ -1367,6 +1432,7 @@ class EnergyAccountantManager:
             "residual": self.residual_state().as_dict(),
             "tariff": tariff_view,
             "config_sync": self._config_sync.snapshot(),
+            "electrical": electrical_settings_public(self._settings),
         }
 
     def _reference_power_reading(self) -> tuple[float | None, bool, str | None]:
@@ -1434,6 +1500,60 @@ class EnergyAccountantManager:
 
     def settings_payload(self) -> dict[str, Any]:
         return self._settings_response()
+
+    # ------------------------------------------------------------------
+    # Evaluation sessions and automatic learning
+    # ------------------------------------------------------------------
+
+    async def async_start_evaluation(
+        self,
+        profile_id: str,
+        *,
+        plan_id: str | None = None,
+        duration_s: float | None = None,
+    ) -> dict[str, Any]:
+        return await self._learning.async_start_evaluation(
+            profile_id,
+            plan_id=plan_id,
+            duration_s=duration_s,
+        )
+
+    async def async_stop_evaluation(self, profile_id: str) -> dict[str, Any]:
+        return await self._learning.async_stop_evaluation(profile_id)
+
+    def get_evaluation(self, profile_id: str) -> dict[str, Any]:
+        return self._learning.get_evaluation(profile_id)
+
+    def confirm_evaluation(self, profile_id: str) -> dict[str, Any]:
+        return self._learning.confirm_evaluation(profile_id)
+
+    async def async_apply_evaluation(
+        self,
+        profile_id: str,
+        *,
+        apply_cells: bool = True,
+        apply_rating: bool = False,
+        replace_cells: bool = False,
+    ) -> dict[str, Any]:
+        return await self._learning.async_apply_evaluation(
+            profile_id,
+            apply_cells=apply_cells,
+            apply_rating=apply_rating,
+            replace_cells=replace_cells,
+        )
+
+    def learning_snapshot(self) -> dict[str, Any]:
+        return self._learning.learning_snapshot()
+
+    async def async_apply_learning(
+        self,
+        profile_id: str,
+        state_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return await self._learning.async_apply_learning(profile_id, state_ids)
+
+    def list_detected_activity(self, profile_id: str | None = None) -> dict[str, Any]:
+        return self._learning.list_detected_activity(profile_id)
 
     # ------------------------------------------------------------------
     # Suggested automations and savings ledgers
@@ -1661,6 +1781,11 @@ class EnergyAccountantManager:
                     "reason": status.reason,
                     "automation_id": (status.details or {}).get("automation_id"),
                     "category": category_public(profile.get("category")),
+                    "rating": rating_public(profile.get("rating")),
+                    "rating_check": compare_power_to_rating(
+                        status.power_w if status.available else None,
+                        profile.get("rating"),
+                    ),
                 }
             )
         profiles.sort(key=lambda item: -float(item.get("power_w") or 0.0))

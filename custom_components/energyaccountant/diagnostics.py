@@ -8,6 +8,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import CURRENT_SCHEMA_VERSION, DOMAIN, PROVIDER_POLL_INTERVAL_SECONDS, TICK_INTERVAL_SECONDS, VERSION
 from .core.profile import profile_ownership
+from .core.rating import compare_power_to_rating, rating_public
 
 
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
@@ -36,6 +37,11 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Any) ->
                 "cell_count": len(config.get("cells") or {}) if isinstance(config.get("cells"), dict) else 0,
                 "breakdown_axis_id": config.get("breakdown_axis_id"),
                 "status": status.as_dict(),
+                "rating": rating_public(profile.get("rating")),
+                "rating_check": compare_power_to_rating(
+                    status.power_w if status.available else None,
+                    profile.get("rating"),
+                ),
                 "energy_kwh": manager.profile_energy_kwh(profile_id),
                 "generation": accounter.generation if accounter is not None else None,
                 "interval_open": accounter.interval_open if accounter is not None else False,
@@ -95,6 +101,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Any) ->
         "proposals": manager.calibration_proposal_counts(),
         "evidence": evidence_summary,
     }
+    learning_snapshot = manager.learning_snapshot()
 
     return {
         "loaded": True,
@@ -106,6 +113,10 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Any) ->
             "generation_history_count": len(manager.generation_history),
             "calibration": calibration_summary,
             "proposals": manager.proposal_counts(),
+            "learning": {
+                "evaluation_reports": len(learning_snapshot.get("evaluations") or {}),
+                "transition_profiles": len(learning_snapshot.get("transitions") or {}),
+            },
         },
         "providers": {
             "status": "integrations configured" if providers else "no integrations",

@@ -33,7 +33,7 @@ def asset_version(js_path: Path) -> str:
 
 
 STORAGE_KEY = f"{DOMAIN}.data"
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 # Table profile limits.
 MAX_AXES = 4

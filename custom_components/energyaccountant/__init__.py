@@ -57,6 +57,7 @@ async def async_setup_entry(hass: Any, entry: Any) -> bool:
     from homeassistant.exceptions import ConfigEntryNotReady
 
     from . import panel, websocket_api
+    from .assistant import async_register_assistant
     from .heat_source_provider import HeatSourceProvider
     from .runtime import EnergyAccountantManager
     from .store import EnergyAccountantStore
@@ -109,6 +110,9 @@ async def async_setup_entry(hass: Any, entry: Any) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     await panel.async_register_panel(hass)
+    unregister_assistant = async_register_assistant(hass)
+    if unregister_assistant is not None:
+        domain_data["assistant_api_unregister"] = unregister_assistant
     await _async_check_version_mismatch(hass)
     return True
 
@@ -123,6 +127,9 @@ async def async_unload_entry(hass: Any, entry: Any) -> bool:
     if manager is not None:
         await manager.async_shutdown()
     await panel.async_unregister_panel(hass)
+    unregister_assistant = domain_data.pop("assistant_api_unregister", None)
+    if callable(unregister_assistant):
+        unregister_assistant()
     domain_data.pop("manager", None)
     domain_data.pop("store", None)
     domain_data.pop("entry_id", None)

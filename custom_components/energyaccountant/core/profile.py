@@ -14,6 +14,7 @@ from ..const import (
     PROFILE_TYPE_TABLE,
 )
 from .categories import category_public, normalize_category
+from .rating import normalize_rating, rating_public
 from .schema import (
     ACCOUNTING_MODE_OWN_ENERGY,
     config_from_public,
@@ -103,6 +104,7 @@ def new_profile(
     enabled: Any = True,
     organization: Any = None,
     category: Any = None,
+    rating: Any = None,
     config: Mapping[str, Any],
     profile_type: str = PROFILE_TYPE_TABLE,
     profile_id: str | None = None,
@@ -113,6 +115,7 @@ def new_profile(
         raise ValueError(f"Unknown profile type: {profile_type!r}")
     normalized_config = normalize_profile_config(config, profile_type)
     normalized_category = normalize_category(category)
+    normalized_rating = normalize_rating(rating)
     timestamp = now_iso(now)
     profile_uuid = profile_id or str(uuid.uuid4())
     try:
@@ -126,6 +129,7 @@ def new_profile(
         "enabled": bool(enabled),
         "organization": normalize_organization(organization),
         "category": normalized_category,
+        "rating": normalized_rating,
         "created_at": timestamp,
         "updated_at": timestamp,
         "revision": 1,
@@ -149,6 +153,7 @@ def update_profile(
     enabled: Any = _UNSET,
     organization: Any = _UNSET,
     category: Any = _UNSET,
+    rating: Any = _UNSET,
     config: Any = _UNSET,
     now: datetime | None = None,
 ) -> tuple[dict[str, Any], bool, bool]:
@@ -186,6 +191,12 @@ def update_profile(
         new_category = normalize_category(category)
         if new_category != normalize_category(updated.get("category")):
             updated["category"] = new_category
+            metadata_changed = True
+
+    if rating is not _UNSET:
+        new_rating = normalize_rating(rating)
+        if new_rating != rating_public(updated.get("rating")):
+            updated["rating"] = new_rating
             metadata_changed = True
 
     if config is not _UNSET:
@@ -231,6 +242,7 @@ def profile_to_public(profile: Mapping[str, Any]) -> dict[str, Any]:
         "enabled": bool(profile.get("enabled", True)),
         "organization": normalize_organization(profile.get("organization")),
         "category": category_public(profile.get("category")),
+        "rating": rating_public(profile.get("rating")),
         "created_at": profile.get("created_at"),
         "updated_at": profile.get("updated_at"),
         "revision": profile.get("revision"),

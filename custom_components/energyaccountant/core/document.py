@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from ..const import CURRENT_SCHEMA_VERSION
+from .electrical import DEFAULT_CUSTOM_VOLTAGES, DEFAULT_ELECTRICAL_SYSTEM
 from .tariff import TARIFF_DEFAULTS
 
 Document = dict[str, Any]
@@ -23,6 +24,8 @@ def _default_settings() -> dict[str, Any]:
         "reference_energy_entity": None,
         "gas_sources": [],
         "heat_source_devices": [],
+        "electrical_system": DEFAULT_ELECTRICAL_SYSTEM,
+        "custom_voltages": list(DEFAULT_CUSTOM_VOLTAGES),
     }
     settings.update({key: copy.deepcopy(value) for key, value in TARIFF_DEFAULTS.items()})
     return settings
@@ -42,6 +45,10 @@ def empty_document() -> Document:
         "automation_proposals": [],
         "automations": {},
         "tariff_sync": {},
+        "learning": {
+            "evaluations": {},
+            "transitions": {},
+        },
     }
 
 
@@ -65,6 +72,16 @@ def _migrate_v2_to_v3(document: Document) -> Document:
     return result
 
 
+def _migrate_v3_to_v4(document: Document) -> Document:
+    """Add electrical system settings, device ratings and learning reports."""
+    result = copy.deepcopy(document)
+    if not isinstance(result.get("learning"), dict):
+        result["learning"] = {}
+    result["learning"].setdefault("evaluations", {})
+    result["learning"].setdefault("transitions", {})
+    return result
+
+
 def _migrate_shape(document: Document) -> Document:
     """Fill in structure added since early builds."""
     result = copy.deepcopy(document)
@@ -76,6 +93,8 @@ def _migrate_shape(document: Document) -> Document:
     settings.setdefault("reference_energy_entity", None)
     settings.setdefault("gas_sources", [])
     settings.setdefault("heat_source_devices", [])
+    settings.setdefault("electrical_system", DEFAULT_ELECTRICAL_SYSTEM)
+    settings.setdefault("custom_voltages", list(DEFAULT_CUSTOM_VOLTAGES))
     for key, value in TARIFF_DEFAULTS.items():
         settings.setdefault(key, copy.deepcopy(value))
     result["settings"] = settings
@@ -97,6 +116,14 @@ def _migrate_shape(document: Document) -> Document:
         result["automations"] = {}
     if not isinstance(result.get("tariff_sync"), dict):
         result["tariff_sync"] = {}
+    learning = result.get("learning")
+    if not isinstance(learning, dict):
+        learning = {}
+    if not isinstance(learning.get("evaluations"), dict):
+        learning["evaluations"] = {}
+    if not isinstance(learning.get("transitions"), dict):
+        learning["transitions"] = {}
+    result["learning"] = learning
     result["schema_version"] = CURRENT_SCHEMA_VERSION
     return result
 
@@ -106,6 +133,7 @@ def _migrate_shape(document: Document) -> Document:
 MIGRATIONS: dict[int, Migration] = {
     1: _migrate_v1_to_v2,
     2: _migrate_v2_to_v3,
+    3: _migrate_v3_to_v4,
 }
 
 
