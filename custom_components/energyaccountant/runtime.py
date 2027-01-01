@@ -51,6 +51,7 @@ from .core.calibration import (
     propose_calibration,
     validate_parameters,
 )
+from .core.categories import category_public
 from .core.evaluator import EvaluationResult, breakdown_level_from_result, evaluate
 from .core.history import EnergySample, PowerSample, StateSample, build_training_windows
 from .core.profile import (
@@ -82,6 +83,8 @@ from .core.tariff import (
 )
 from .core.trainer import train_table_profile
 from .core.units import ENERGY_TO_WH, energy_to_wh, power_to_watts, to_float
+from .heat_source_provider import build_heat_source_description
+from .managers.config_sync import ConfigSyncManager
 from .providers import ProviderRegistry, ProviderSnapshot
 from .tariff_link import read_tariff_provider, state_getter
 
@@ -186,6 +189,8 @@ class EnergyAccountantManager:
         self._automation_running_cache: dict[str, bool] = {}
         self._providers = ProviderRegistry(hass)
         self._provider_snapshots: dict[str, ProviderSnapshot] = {}
+        self._config_sync = ConfigSyncManager(self)
+        self._config_sync_dirty = False
         self._tick_unsub: Callable[[], None] | None = None
         self._provider_tick_unsub: Callable[[], None] | None = None
         self._shutting_down = False
@@ -219,6 +224,8 @@ class EnergyAccountantManager:
                     accounter.generation_started_at = profile.get("created_at") or now_iso()
                 self._accounters[profile_id] = accounter
             self._status[profile_id] = ProfileStatus()
+        self._refresh_heat_source_devices(persist=False)
+        self._config_sync.load(self._settings)
         self._refresh_and_reapply()
         self._subscribe_reference()
         for profile_id in list(self._profiles):
@@ -254,6 +261,7 @@ class EnergyAccountantManager:
         for profile_id in list(self._subscriptions):
             self._unsubscribe_profile(profile_id)
         self._unsubscribe_reference()
+        await self._config_sync.async_flush()
         await self._store.async_save(self.export_document())
         self._global_listeners.clear()
         self._profile_listeners.clear()
@@ -364,6 +372,72 @@ class EnergyAccountantManager:
     @property
     def settings(self) -> dict[str, Any]:
         return self._settings
+
+    def get_settings(self) -> dict[str, Any]:
+        """Return a deep copy of global settings for the sync accessor."""
+        return copy.deepcopy(self._settings)
+
+    async def async_save_settings(self, changes: Mapping[str, Any]) -> dict[str, Any]:
+        """Merge setting changes and persist. Used by config sync and internal tools."""
+        changed = False
+        tariff_changed = False
+        for key, value in changes.items():
+            if key in TARIFF_FIELDS:
+                normalized = normalize_tariff_settings({key: value}, include_reuse=False)
+                new_value: Any = normalized.get(key)
+                tariff_changed = True
+            elif key in ("gas_sources", "heat_source_devices"):
+                new_value = (
+                    [copy.deepcopy(item) for item in value if isinstance(item, Mapping)]
+                    if isinstance(value, (list, tuple))
+                    else []
+                )
+            else:
+                new_value = copy.deepcopy(value)
+            if self._settings.get(key) != new_value:
+                self._settings[key] = new_value
+                changed = True
+        if changed:
+            if tariff_changed and self._settings.get("tariff_reuse_thermalaccountant"):
+                self._refresh_tariff_sync()
+            self._schedule_save()
+        return copy.deepcopy(self._settings)
+
+    def _refresh_heat_source_devices(self, *, persist: bool = True) -> bool:
+        """Keep the shared heat_source_devices list aligned with EA profiles."""
+        owned: dict[str, dict[str, Any]] = {}
+        for profile_id, profile in self._profiles.items():
+            if not isinstance(profile, Mapping):
+                continue
+            description = build_heat_source_description(profile)
+            if description is None:
+                continue
+            description["source_id"] = str(profile_id)
+            owned[str(profile_id)] = description
+        existing_raw = self._settings.get("heat_source_devices")
+        existing = existing_raw if isinstance(existing_raw, list) else []
+        peer_entries = [
+            copy.deepcopy(item)
+            for item in existing
+            if isinstance(item, Mapping)
+            and str(item.get("source_id") or item.get("id") or "") not in self._profiles
+        ]
+        merged = [owned[key] for key in sorted(owned)] + peer_entries
+        if self._settings.get("heat_source_devices") == merged:
+            return False
+        self._settings["heat_source_devices"] = merged
+        if persist:
+            self._schedule_save()
+        return True
+
+    async def _async_config_sync_cycle(self) -> None:
+        if not self._config_sync.enabled:
+            return
+        settings = self.get_settings()
+        self._config_sync.sync_local_changes(settings)
+        await self._config_sync.async_exchange()
+        await self._config_sync.async_apply_remote_to_settings()
+        await self._config_sync.async_flush()
 
     @property
     def calibration(self) -> dict[str, Any]:
@@ -885,6 +959,7 @@ class EnergyAccountantManager:
 
     async def _async_tick(self, now: Any) -> None:
         self._tick_all()
+        await self._async_config_sync_cycle()
 
     def _tick_all(self) -> float:
         now = self.clock()
@@ -936,6 +1011,7 @@ class EnergyAccountantManager:
         name: Any,
         enabled: Any = True,
         organization: Any = None,
+        category: Any = None,
         config: Any,
         profile_type: str = PROFILE_TYPE_TABLE,
     ) -> dict[str, Any]:
@@ -943,6 +1019,7 @@ class EnergyAccountantManager:
             name=name,
             enabled=enabled,
             organization=organization,
+            category=category,
             config=config,
             profile_type=profile_type,
         )
@@ -956,6 +1033,7 @@ class EnergyAccountantManager:
         if profile_type == PROFILE_TYPE_ESTIMATOR:
             self._refresh_and_reapply()
         self._start_profile(profile_id)
+        self._refresh_heat_source_devices()
         self._emit_global("added", profile_id)
         self._schedule_save()
         return profile
@@ -967,6 +1045,7 @@ class EnergyAccountantManager:
         name: Any = _UNSET,
         enabled: Any = _UNSET,
         organization: Any = _UNSET,
+        category: Any = _UNSET,
         config: Any = _UNSET,
     ) -> dict[str, Any]:
         profile = self._profiles.get(profile_id)
@@ -1006,6 +1085,8 @@ class EnergyAccountantManager:
             kwargs["enabled"] = enabled
         if organization is not _UNSET:
             kwargs["organization"] = organization
+        if category is not _UNSET:
+            kwargs["category"] = category
         if normalized_config is not _UNSET:
             kwargs["config"] = normalized_config
 
@@ -1032,6 +1113,7 @@ class EnergyAccountantManager:
         else:
             self._notify_profile(profile_id)
 
+        self._refresh_heat_source_devices()
         self._emit_global("updated", profile_id)
         self._schedule_save()
         return updated
@@ -1057,6 +1139,7 @@ class EnergyAccountantManager:
         self._accounters.pop(profile_id, None)
         self._status.pop(profile_id, None)
         self._profile_listeners.pop(profile_id, None)
+        self._refresh_heat_source_devices()
         self._emit_global("removed", profile_id)
         self._schedule_save()
 
@@ -1143,10 +1226,16 @@ class EnergyAccountantManager:
                 self._settings["tariff_reuse_thermalaccountant"] = reuse
                 changed = True
                 tariff_changed = True
+        normalized_tariff: dict[str, Any] = {}
         if tariff is not _UNSET and tariff is not None:
             if not isinstance(tariff, Mapping):
                 raise ValueError("Tariff settings must be an object")
             normalized_tariff = normalize_tariff_settings(tariff, include_reuse=False)
+            touched = self._config_sync.conflicts_touching(normalized_tariff)
+            if touched:
+                raise ValueError(
+                    "Configuration sync conflict for " + ", ".join(sorted(touched)) + "; resolve it first"
+                )
             for key, value in normalized_tariff.items():
                 if self._settings.get(key) != value:
                     self._settings[key] = value
@@ -1160,6 +1249,7 @@ class EnergyAccountantManager:
             if tariff_changed:
                 self._refresh_tariff_sync()
             self._schedule_save()
+            await self._async_config_sync_cycle()
         return copy.deepcopy(self._settings)
 
     # ------------------------------------------------------------------
@@ -1276,6 +1366,7 @@ class EnergyAccountantManager:
             "reference": self.reference_status(),
             "residual": self.residual_state().as_dict(),
             "tariff": tariff_view,
+            "config_sync": self._config_sync.snapshot(),
         }
 
     def _reference_power_reading(self) -> tuple[float | None, bool, str | None]:
@@ -1540,7 +1631,7 @@ class EnergyAccountantManager:
         """Aggregate live state for the Overview tab."""
         if self._settings.get("tariff_reuse_thermalaccountant"):
             self._refresh_tariff_sync()
-        profiles = []
+        profiles: list[dict[str, Any]] = []
         total_power = 0.0
         total_energy = 0.0
         available_count = 0
@@ -1569,6 +1660,7 @@ class EnergyAccountantManager:
                     "available": status.available,
                     "reason": status.reason,
                     "automation_id": (status.details or {}).get("automation_id"),
+                    "category": category_public(profile.get("category")),
                 }
             )
         profiles.sort(key=lambda item: -float(item.get("power_w") or 0.0))

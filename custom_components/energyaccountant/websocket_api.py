@@ -16,6 +16,7 @@ from .const import (
     PROFILE_TYPE_EXTERNAL_ENERGY,
     PROFILE_TYPE_TABLE,
 )
+from .core.categories import list_category_definitions
 from .core.profile import profile_ownership, profile_to_public, revision_config
 from .core.schema import ProfileConfigError, analyze_typed_config
 
@@ -41,6 +42,7 @@ def _profile_summary(manager: Any, profile_id: str) -> dict[str, Any] | None:
         "organization": profile.get("organization"),
         "revision": profile.get("revision"),
         "revision_count": len(profile.get("revisions") or []),
+        "category": profile_to_public(profile).get("category"),
         "effective_from": profile.get("effective_from"),
         "updated_at": profile.get("updated_at"),
         "created_at": profile.get("created_at"),
@@ -88,8 +90,12 @@ def async_register_commands(hass: HomeAssistant) -> None:
         websocket_reset_energy,
         websocket_list_generations,
         websocket_list_providers,
+        websocket_list_categories,
         websocket_get_settings,
         websocket_save_settings,
+        websocket_config_sync_get,
+        websocket_config_sync_set,
+        websocket_config_sync_resolve,
         websocket_get_overview,
         websocket_list_automations,
         websocket_scan_automations,
@@ -197,6 +203,7 @@ async def websocket_get_revision(
         vol.Optional("name"): str,
         vol.Optional("enabled"): bool,
         vol.Optional("organization"): dict,
+        vol.Optional("category"): vol.Any(None, dict),
         vol.Optional("config"): dict,
         vol.Optional("profile_type"): vol.In(
             [PROFILE_TYPE_TABLE, PROFILE_TYPE_EXTERNAL_ENERGY, PROFILE_TYPE_ESTIMATOR]
@@ -273,7 +280,7 @@ async def websocket_save_profile(
                 )
                 return
         kwargs: dict[str, Any] = {}
-        for field in ("name", "enabled", "organization"):
+        for field in ("name", "enabled", "organization", "category"):
             if field in msg:
                 kwargs[field] = msg[field]
         if "config" in msg:
@@ -315,6 +322,7 @@ async def websocket_save_profile(
             name=msg["name"],
             enabled=msg.get("enabled", True),
             organization=msg.get("organization"),
+            category=msg.get("category"),
             config=normalized,
             profile_type=profile_type,
         )
@@ -515,6 +523,14 @@ async def websocket_list_providers(
     connection.send_result(msg["id"], manager.provider_overview(refresh=True))
 
 
+@websocket_api.websocket_command({vol.Required("type"): "energyaccountant/list_categories"})
+@websocket_api.async_response
+async def websocket_list_categories(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    connection.send_result(msg["id"], list_category_definitions())
+
+
 @websocket_api.websocket_command({vol.Required("type"): "energyaccountant/get_settings"})
 @websocket_api.async_response
 async def websocket_get_settings(
@@ -559,6 +575,64 @@ async def websocket_save_settings(
         connection.send_error(msg["id"], "invalid_format", str(exc))
         return
     connection.send_result(msg["id"], manager.settings_payload())
+
+
+@websocket_api.websocket_command({vol.Required("type"): "energyaccountant/config_sync/get"})
+@websocket_api.async_response
+async def websocket_config_sync_get(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    connection.send_result(msg["id"], manager._config_sync.snapshot())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/config_sync/set",
+        vol.Required("enabled"): bool,
+    }
+)
+@websocket_api.async_response
+async def websocket_config_sync_set(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    result = await manager._config_sync.async_set_enabled(bool(msg["enabled"]))
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/config_sync/resolve",
+        vol.Required("block_id"): str,
+        vol.Required("value"): vol.Any(dict, None),
+    }
+)
+@websocket_api.async_response
+async def websocket_config_sync_resolve(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    sync = manager._config_sync
+    try:
+        sync.store.resolve(msg["block_id"], msg["value"])
+    except ValueError as exc:
+        connection.send_error(msg["id"], "no_conflict", str(exc))
+        return
+    await sync.async_flush()
+    if sync.enabled:
+        await sync.async_exchange()
+        await sync.async_apply_remote_to_settings()
+    connection.send_result(msg["id"], sync.snapshot())
 
 
 @websocket_api.websocket_command({vol.Required("type"): "energyaccountant/get_overview"})

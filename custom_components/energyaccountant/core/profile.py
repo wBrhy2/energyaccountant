@@ -13,6 +13,7 @@ from ..const import (
     PROFILE_TYPE_EXTERNAL_ENERGY,
     PROFILE_TYPE_TABLE,
 )
+from .categories import category_public, normalize_category
 from .schema import (
     ACCOUNTING_MODE_OWN_ENERGY,
     config_from_public,
@@ -101,6 +102,7 @@ def new_profile(
     name: Any,
     enabled: Any = True,
     organization: Any = None,
+    category: Any = None,
     config: Mapping[str, Any],
     profile_type: str = PROFILE_TYPE_TABLE,
     profile_id: str | None = None,
@@ -110,6 +112,7 @@ def new_profile(
     if profile_type not in PROFILE_TYPES:
         raise ValueError(f"Unknown profile type: {profile_type!r}")
     normalized_config = normalize_profile_config(config, profile_type)
+    normalized_category = normalize_category(category)
     timestamp = now_iso(now)
     profile_uuid = profile_id or str(uuid.uuid4())
     try:
@@ -122,6 +125,7 @@ def new_profile(
         "name": _normalize_name(name),
         "enabled": bool(enabled),
         "organization": normalize_organization(organization),
+        "category": normalized_category,
         "created_at": timestamp,
         "updated_at": timestamp,
         "revision": 1,
@@ -144,6 +148,7 @@ def update_profile(
     name: Any = _UNSET,
     enabled: Any = _UNSET,
     organization: Any = _UNSET,
+    category: Any = _UNSET,
     config: Any = _UNSET,
     now: datetime | None = None,
 ) -> tuple[dict[str, Any], bool, bool]:
@@ -175,6 +180,12 @@ def update_profile(
         new_org = normalize_organization(organization)
         if new_org != updated.get("organization"):
             updated["organization"] = new_org
+            metadata_changed = True
+
+    if category is not _UNSET:
+        new_category = normalize_category(category)
+        if new_category != normalize_category(updated.get("category")):
+            updated["category"] = new_category
             metadata_changed = True
 
     if config is not _UNSET:
@@ -219,6 +230,7 @@ def profile_to_public(profile: Mapping[str, Any]) -> dict[str, Any]:
         "name": profile.get("name"),
         "enabled": bool(profile.get("enabled", True)),
         "organization": normalize_organization(profile.get("organization")),
+        "category": category_public(profile.get("category")),
         "created_at": profile.get("created_at"),
         "updated_at": profile.get("updated_at"),
         "revision": profile.get("revision"),

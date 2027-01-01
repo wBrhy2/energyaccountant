@@ -21,6 +21,8 @@ def _default_settings() -> dict[str, Any]:
     settings: dict[str, Any] = {
         "reference_power_entity": None,
         "reference_energy_entity": None,
+        "gas_sources": [],
+        "heat_source_devices": [],
     }
     settings.update({key: copy.deepcopy(value) for key, value in TARIFF_DEFAULTS.items()})
     return settings
@@ -72,6 +74,8 @@ def _migrate_shape(document: Document) -> Document:
         settings = {}
     settings.setdefault("reference_power_entity", None)
     settings.setdefault("reference_energy_entity", None)
+    settings.setdefault("gas_sources", [])
+    settings.setdefault("heat_source_devices", [])
     for key, value in TARIFF_DEFAULTS.items():
         settings.setdefault(key, copy.deepcopy(value))
     result["settings"] = settings

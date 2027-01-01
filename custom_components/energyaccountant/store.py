@@ -38,6 +38,7 @@ class EnergyAccountantStore:
     """Load, migrate, debounce-save and flush the integration document."""
 
     def __init__(self, hass: HomeAssistant) -> None:
+        self._hass = hass
         self._store: Store[Document] = _EnergyAccountantStorage(
             hass, CURRENT_SCHEMA_VERSION, STORAGE_KEY
         )
@@ -52,3 +53,24 @@ class EnergyAccountantStore:
 
     async def async_save(self, data: Document) -> None:
         await self._store.async_save(data)
+
+    def _manager(self) -> Any | None:
+        from .const import DOMAIN
+
+        return (self._hass.data.get(DOMAIN) or {}).get("manager")
+
+    def get_settings(self) -> dict[str, Any]:
+        """Settings accessor for the config sync adapter."""
+        manager = self._manager()
+        if manager is None:
+            return {}
+        result = manager.get_settings()
+        return result if isinstance(result, dict) else {}
+
+    async def async_save_settings(self, changes: dict[str, Any]) -> dict[str, Any]:
+        """Merge settings changes through the manager and persist."""
+        manager = self._manager()
+        if manager is None:
+            return {}
+        result = await manager.async_save_settings(changes)
+        return result if isinstance(result, dict) else {}

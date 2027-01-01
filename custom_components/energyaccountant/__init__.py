@@ -52,9 +52,12 @@ async def _async_check_version_mismatch(hass: Any) -> None:
 
 async def async_setup_entry(hass: Any, entry: Any) -> bool:
     """Set up the EnergyAccountant hub entry."""
+    import voluptuous as vol
+    from homeassistant.core import ServiceCall, SupportsResponse
     from homeassistant.exceptions import ConfigEntryNotReady
 
     from . import panel, websocket_api
+    from .heat_source_provider import HeatSourceProvider
     from .runtime import EnergyAccountantManager
     from .store import EnergyAccountantStore
 
@@ -70,6 +73,39 @@ async def async_setup_entry(hass: Any, entry: Any) -> bool:
         raise ConfigEntryNotReady(str(exc)) from exc
     domain_data["store"] = store
     domain_data["manager"] = manager
+    domain_data["heat_source_provider"] = HeatSourceProvider(manager)
+
+    async def _config_sync_exchange(call: ServiceCall) -> dict[str, Any]:
+        if call.data.get("protocol_version") != 1:
+            return {
+                "protocol_version": 1,
+                "operations": [],
+                "acks": [],
+                "error": "protocol_mismatch",
+            }
+        current = (hass.data.get(DOMAIN) or {}).get("manager")
+        if current is None:
+            return {"protocol_version": 1, "operations": [], "acks": []}
+        result: dict[str, Any] = await current._config_sync.async_receive(
+            list(call.data.get("operations") or []),
+            [str(item) for item in call.data.get("acks") or []],
+        )
+        return result
+
+    if not hass.services.has_service(DOMAIN, "config_sync_exchange"):
+        hass.services.async_register(
+            DOMAIN,
+            "config_sync_exchange",
+            _config_sync_exchange,
+            schema=vol.Schema(
+                {
+                    vol.Required("protocol_version"): int,
+                    vol.Optional("operations", default=[]): list,
+                    vol.Optional("acks", default=[]): list,
+                }
+            ),
+            supports_response=SupportsResponse.ONLY,
+        )
 
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     await panel.async_register_panel(hass)
@@ -91,4 +127,5 @@ async def async_unload_entry(hass: Any, entry: Any) -> bool:
     domain_data.pop("store", None)
     domain_data.pop("entry_id", None)
     domain_data.pop("sensor_platform", None)
+    domain_data.pop("heat_source_provider", None)
     return bool(unload_ok)
