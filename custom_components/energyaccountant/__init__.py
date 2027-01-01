@@ -6,11 +6,48 @@ Home Assistant imports are intentionally lazy so the pure core modules under
 
 from __future__ import annotations
 
+import json
+import logging
+from pathlib import Path
 from typing import Any
 
-from .const import DOMAIN
+from .const import DOMAIN, VERSION
 
 __all__ = ["DOMAIN", "async_setup_entry", "async_unload_entry"]
+
+_LOGGER = logging.getLogger(__name__)
+
+
+async def _async_check_version_mismatch(hass: Any) -> None:
+    """Compare in-memory VERSION (from boot) with manifest.json on disk."""
+    from homeassistant.helpers import issue_registry as ir
+
+    manifest_path = Path(__file__).parent / "manifest.json"
+    try:
+        disk_version: str = await hass.async_add_executor_job(
+            lambda: json.loads(manifest_path.read_text(encoding="utf-8"))["version"]
+        )
+    except Exception:  # noqa: BLE001
+        return
+
+    if disk_version != VERSION:
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            "restart_required",
+            is_fixable=True,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="restart_required",
+            translation_placeholders={"version": disk_version},
+        )
+        _LOGGER.warning(
+            "EnergyAccountant on disk is %s but running %s - restart required",
+            disk_version,
+            VERSION,
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, "restart_required")
 
 
 async def async_setup_entry(hass: Any, entry: Any) -> bool:
@@ -36,6 +73,7 @@ async def async_setup_entry(hass: Any, entry: Any) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     await panel.async_register_panel(hass)
+    await _async_check_version_mismatch(hass)
     return True
 
 

@@ -31,5 +31,18 @@
         "name": "Unaccounted power status"
       }
     }
+  },
+  "issues": {
+    "restart_required": {
+      "title": "Restart required",
+      "fix_flow": {
+        "step": {
+          "confirm_restart": {
+            "title": "Restart Home Assistant?",
+            "description": "EnergyAccountant {version} is installed, but Home Assistant is still running the old version. The update is done after a restart."
+          }
+        }
+      }
+    }
   }
 }

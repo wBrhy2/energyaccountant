@@ -9,7 +9,7 @@ from homeassistant.components.frontend import async_register_built_in_panel, asy
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
 
-from .const import PANEL_NAME, PANEL_URL_PATH
+from .const import PANEL_NAME, PANEL_URL_PATH, asset_version
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         await hass.http.async_register_static_paths([StaticPathConfig(PANEL_URL, str(panel_js), False)])
     except RuntimeError:
         _LOGGER.debug("EnergyAccountant static path already registered")
-    version = str(int(panel_js.stat().st_mtime))
+    version = asset_version(panel_js)
     try:
         async_register_built_in_panel(
             hass,

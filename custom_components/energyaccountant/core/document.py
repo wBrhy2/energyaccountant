@@ -11,25 +11,35 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from ..const import CURRENT_SCHEMA_VERSION
+from .tariff import TARIFF_DEFAULTS
 
 Document = dict[str, Any]
 Migration = Callable[[Document], Document]
+
+
+def _default_settings() -> dict[str, Any]:
+    settings: dict[str, Any] = {
+        "reference_power_entity": None,
+        "reference_energy_entity": None,
+    }
+    settings.update({key: copy.deepcopy(value) for key, value in TARIFF_DEFAULTS.items()})
+    return settings
 
 
 def empty_document() -> Document:
     return {
         "schema_version": CURRENT_SCHEMA_VERSION,
         "profiles": {},
-        "settings": {
-            "reference_power_entity": None,
-            "reference_energy_entity": None,
-        },
+        "settings": _default_settings(),
         "accounting": {},
         "calibration": {},
         "generation_history": [],
         "proposals": [],
         "calibration_proposals": [],
         "calibration_evidence": {},
+        "automation_proposals": [],
+        "automations": {},
+        "tariff_sync": {},
     }
 
 
@@ -38,6 +48,18 @@ def _migrate_v1_to_v2(document: Document) -> Document:
     result = copy.deepcopy(document)
     if not isinstance(result.get("proposals"), list):
         result["proposals"] = []
+    return result
+
+
+def _migrate_v2_to_v3(document: Document) -> Document:
+    """Add tariff settings, automation proposals and savings ledgers."""
+    result = copy.deepcopy(document)
+    if not isinstance(result.get("automation_proposals"), list):
+        result["automation_proposals"] = []
+    if not isinstance(result.get("automations"), dict):
+        result["automations"] = {}
+    if not isinstance(result.get("tariff_sync"), dict):
+        result["tariff_sync"] = {}
     return result
 
 
@@ -50,6 +72,8 @@ def _migrate_shape(document: Document) -> Document:
         settings = {}
     settings.setdefault("reference_power_entity", None)
     settings.setdefault("reference_energy_entity", None)
+    for key, value in TARIFF_DEFAULTS.items():
+        settings.setdefault(key, copy.deepcopy(value))
     result["settings"] = settings
     if not isinstance(result.get("accounting"), dict):
         result["accounting"] = {}
@@ -63,6 +87,12 @@ def _migrate_shape(document: Document) -> Document:
         result["calibration_proposals"] = []
     if not isinstance(result.get("calibration_evidence"), dict):
         result["calibration_evidence"] = {}
+    if not isinstance(result.get("automation_proposals"), list):
+        result["automation_proposals"] = []
+    if not isinstance(result.get("automations"), dict):
+        result["automations"] = {}
+    if not isinstance(result.get("tariff_sync"), dict):
+        result["tariff_sync"] = {}
     result["schema_version"] = CURRENT_SCHEMA_VERSION
     return result
 
@@ -71,6 +101,7 @@ def _migrate_shape(document: Document) -> Document:
 # CURRENT_SCHEMA_VERSION: MIGRATIONS[1] upgrades a v1 document to v2.
 MIGRATIONS: dict[int, Migration] = {
     1: _migrate_v1_to_v2,
+    2: _migrate_v2_to_v3,
 }
 
 

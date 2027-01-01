@@ -6,6 +6,7 @@ be imported and tested without Home Assistant installed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -14,10 +15,25 @@ NAME = "EnergyAccountant"
 # manifest.json is the single source of truth: Home Assistant reads it before
 # any integration code loads, so VERSION is derived from it rather than kept
 # as a second literal that could drift during a release.
-VERSION = json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))["version"]
+VERSION: str = json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))["version"]
+
+
+def asset_version(js_path: Path) -> str:
+    """The version query for a bundled JS asset: version plus a content stamp.
+
+    The stamp makes every rebuild bust the browser module cache, even when the
+    integration version itself did not change (a redeployed build of the same
+    version otherwise keeps serving the previously cached bundle).
+    """
+    try:
+        stamp: str = hashlib.md5(js_path.read_bytes(), usedforsecurity=False).hexdigest()[:8]
+    except OSError:
+        return VERSION
+    return f"{VERSION}-{stamp}"
+
 
 STORAGE_KEY = f"{DOMAIN}.data"
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 # Table profile limits.
 MAX_AXES = 4

@@ -90,6 +90,15 @@ def async_register_commands(hass: HomeAssistant) -> None:
         websocket_list_providers,
         websocket_get_settings,
         websocket_save_settings,
+        websocket_get_overview,
+        websocket_list_automations,
+        websocket_scan_automations,
+        websocket_approve_automation,
+        websocket_confirm_automation,
+        websocket_cancel_automation_add,
+        websocket_dismiss_automation,
+        websocket_set_automation_enabled,
+        websocket_delete_automation,
         websocket_reconcile_period,
         websocket_train_profile,
         websocket_list_proposals,
@@ -523,6 +532,8 @@ async def websocket_get_settings(
         vol.Required("type"): "energyaccountant/save_settings",
         vol.Optional("reference_power_entity"): vol.Any(None, str),
         vol.Optional("reference_energy_entity"): vol.Any(None, str),
+        vol.Optional("tariff_reuse_thermalaccountant"): bool,
+        vol.Optional("tariff"): dict,
     }
 )
 @websocket_api.async_response
@@ -534,7 +545,12 @@ async def websocket_save_settings(
         connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
         return
     kwargs: dict[str, Any] = {}
-    for field in ("reference_power_entity", "reference_energy_entity"):
+    for field in (
+        "reference_power_entity",
+        "reference_energy_entity",
+        "tariff_reuse_thermalaccountant",
+        "tariff",
+    ):
         if field in msg:
             kwargs[field] = msg[field]
     try:
@@ -543,6 +559,180 @@ async def websocket_save_settings(
         connection.send_error(msg["id"], "invalid_format", str(exc))
         return
     connection.send_result(msg["id"], manager.settings_payload())
+
+
+@websocket_api.websocket_command({vol.Required("type"): "energyaccountant/get_overview"})
+@websocket_api.async_response
+async def websocket_get_overview(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    connection.send_result(msg["id"], manager.overview_payload())
+
+
+@websocket_api.websocket_command({vol.Required("type"): "energyaccountant/list_automations"})
+@websocket_api.async_response
+async def websocket_list_automations(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    connection.send_result(msg["id"], manager.list_automations_payload())
+
+
+@websocket_api.websocket_command({vol.Required("type"): "energyaccountant/scan_automations"})
+@websocket_api.async_response
+async def websocket_scan_automations(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    connection.send_result(msg["id"], manager.scan_automations())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/approve_automation",
+        vol.Required("proposal_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_approve_automation(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        result = await manager.async_approve_automation(msg["proposal_id"])
+    except (KeyError, ValueError) as exc:
+        connection.send_error(msg["id"], "invalid_format", str(exc))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/confirm_automation",
+        vol.Required("proposal_id"): str,
+        vol.Optional("automation_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_confirm_automation(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        result = await manager.async_confirm_automation(
+            msg["proposal_id"], msg.get("automation_id")
+        )
+    except (KeyError, ValueError) as exc:
+        connection.send_error(msg["id"], "invalid_format", str(exc))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/cancel_automation_add",
+        vol.Required("proposal_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_cancel_automation_add(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        result = await manager.async_cancel_automation_add(msg["proposal_id"])
+    except KeyError as exc:
+        connection.send_error(msg["id"], "not_found", str(exc))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/dismiss_automation",
+        vol.Required("proposal_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_dismiss_automation(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        result = await manager.async_dismiss_automation(msg["proposal_id"])
+    except KeyError as exc:
+        connection.send_error(msg["id"], "not_found", str(exc))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/set_automation_enabled",
+        vol.Required("automation_id"): str,
+        vol.Required("enabled"): bool,
+    }
+)
+@websocket_api.async_response
+async def websocket_set_automation_enabled(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        result = await manager.async_set_automation_enabled(
+            msg["automation_id"], msg["enabled"]
+        )
+    except (KeyError, ValueError) as exc:
+        connection.send_error(msg["id"], "invalid_format", str(exc))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energyaccountant/delete_automation",
+        vol.Required("automation_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_delete_automation(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    manager = _get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
+        return
+    try:
+        result = await manager.async_delete_automation(msg["automation_id"])
+    except KeyError as exc:
+        connection.send_error(msg["id"], "not_found", str(exc))
+        return
+    connection.send_result(msg["id"], result)
 
 
 def _parse_iso_datetime(value: str) -> datetime:

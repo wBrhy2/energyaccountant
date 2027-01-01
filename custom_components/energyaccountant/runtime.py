@@ -16,6 +16,7 @@ from typing import Any
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.util import dt as dt_util
 
 from . import history_loader, recorder_query
 from .const import (
@@ -30,6 +31,20 @@ from .const import (
     TICK_INTERVAL_SECONDS,
 )
 from .core.accounting import ProfileAccounter
+from .core.automations import (
+    AUTOMATION_ACTIVE,
+    AUTOMATION_PAUSED,
+    AUTOMATION_PENDING,
+    PROPOSAL_APPROVED,
+    PROPOSAL_DISMISSED,
+    accrue_savings,
+    automation_condition_active,
+    automation_public,
+    detect_suggestions,
+    merge_proposals,
+    new_automation_record,
+    savings_summary,
+)
 from .core.calibration import (
     EvidenceSample,
     parse_parameters_schema,
@@ -59,9 +74,16 @@ from .core.schema import (
     measurement_plan,
     missing_corners,
 )
+from .core.tariff import (
+    TARIFF_FIELDS,
+    effective_tariff_settings,
+    normalize_tariff_settings,
+    resolve_tariff,
+)
 from .core.trainer import train_table_profile
 from .core.units import ENERGY_TO_WH, energy_to_wh, power_to_watts, to_float
 from .providers import ProviderRegistry, ProviderSnapshot
+from .tariff_link import read_tariff_provider, state_getter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -157,6 +179,11 @@ class EnergyAccountantManager:
         self._calibration_evidence_last_ts: dict[tuple[str, str], float] = {}
         self._calibration_applied_reload: dict[str, int] = {}
         self._last_estimator_powers: dict[tuple[str, str], float | None] = {}
+        self._automation_proposals: list[dict[str, Any]] = []
+        self._automations: dict[str, dict[str, Any]] = {}
+        self._tariff_sync: dict[str, Any] = {}
+        self._savings_last_mono: dict[str, float] = {}
+        self._automation_running_cache: dict[str, bool] = {}
         self._providers = ProviderRegistry(hass)
         self._provider_snapshots: dict[str, ProviderSnapshot] = {}
         self._tick_unsub: Callable[[], None] | None = None
@@ -174,6 +201,11 @@ class EnergyAccountantManager:
         self._generation_history = copy.deepcopy(document.get("generation_history") or [])
         self._proposals = copy.deepcopy(document.get("proposals") or [])
         self._calibration_proposals = copy.deepcopy(document.get("calibration_proposals") or [])
+        self._automation_proposals = copy.deepcopy(document.get("automation_proposals") or [])
+        self._automations = copy.deepcopy(document.get("automations") or {})
+        self._tariff_sync = copy.deepcopy(document.get("tariff_sync") or {})
+        self._savings_last_mono = {}
+        self._automation_running_cache = {}
         stored_evidence = document.get("calibration_evidence") or {}
         self._calibration_evidence = copy.deepcopy(stored_evidence) if isinstance(stored_evidence, dict) else {}
         stored_profiles = document.get("profiles") or {}
@@ -242,6 +274,9 @@ class EnergyAccountantManager:
             "proposals": copy.deepcopy(self._proposals),
             "calibration_proposals": copy.deepcopy(self._calibration_proposals),
             "calibration_evidence": copy.deepcopy(self._calibration_evidence),
+            "automation_proposals": copy.deepcopy(self._automation_proposals),
+            "automations": copy.deepcopy(self._automations),
+            "tariff_sync": copy.deepcopy(self._tariff_sync),
         }
 
     def _schedule_save(self) -> None:
@@ -467,6 +502,41 @@ class EnergyAccountantManager:
             return self._evaluate_estimator_profile(profile_id, profile)
         return 0.0
 
+    def _automation_entity_status(self, automation_id: str) -> dict[str, Any]:
+        """Find the Home Assistant automation entity for an EA-owned config id."""
+        states = getattr(self.hass, "states", None)
+        if states is None:
+            return {"found": False, "entity_id": None, "state": None}
+        for state in states.async_all("automation"):
+            attributes = getattr(state, "attributes", {}) or {}
+            if str(attributes.get("id") or "") == str(automation_id):
+                return {
+                    "found": True,
+                    "entity_id": state.entity_id,
+                    "state": state.state,
+                }
+        return {"found": False, "entity_id": None, "state": None}
+
+    def _automation_running(self, record: Mapping[str, Any]) -> bool:
+        status = self._automation_entity_status(str(record.get("automation_id") or record.get("id") or ""))
+        return bool(status["found"] and status["state"] == "on")
+
+    def _automation_cutting_profile(self, profile_id: str) -> dict[str, Any] | None:
+        """Return an active switch-off automation overriding this profile, if any."""
+        getter = state_getter(self.hass)
+        for record in self._automations.values():
+            if not isinstance(record, Mapping):
+                continue
+            if record.get("status") != AUTOMATION_ACTIVE:
+                continue
+            if str(record.get("profile_id")) != str(profile_id):
+                continue
+            if not self._automation_running(record):
+                continue
+            if automation_condition_active(record, self._profiles, getter):
+                return dict(record)
+        return None
+
     def _evaluate_table_profile(self, profile_id: str, profile: dict[str, Any]) -> float:
         accounter = self._accounters.get(profile_id)
         if accounter is None:
@@ -481,9 +551,18 @@ class EnergyAccountantManager:
             values,
         )
         level = breakdown_level_from_result(result, config.get("breakdown_axis_id"))
-        delta_wh = accounter.feed(result.power_w, now, level)
+        power_w = result.power_w
+        details: dict[str, Any] = {}
+        cut = self._automation_cutting_profile(profile_id)
+        if cut is not None and result.available and result.power_w is not None:
+            power_w = 0.0
+            details = {
+                "automation_id": cut.get("id"),
+                "automation_baseline_w": result.power_w,
+            }
+        delta_wh = accounter.feed(power_w, now, level)
         new_status = ProfileStatus(
-            power_w=result.power_w,
+            power_w=power_w,
             available=result.available,
             reason=result.reason,
             unavailable_axes=list(result.unavailable_axes),
@@ -491,6 +570,7 @@ class EnergyAccountantManager:
             resolved=dict(result.resolved),
             breakdown_level=level,
             last_updated=now_iso(),
+            details=details,
         )
         self._log_transition(profile_id, self._status.get(profile_id), new_status)
         self._status[profile_id] = new_status
@@ -810,6 +890,15 @@ class EnergyAccountantManager:
         now = self.clock()
         changed = False
         total_delta = 0.0
+        if self._settings.get("tariff_reuse_thermalaccountant"):
+            self._refresh_tariff_sync()
+        for key, record in list(self._automations.items()):
+            if not isinstance(record, Mapping) or record.get("status") != AUTOMATION_ACTIVE:
+                continue
+            running = self._automation_running(record)
+            if self._automation_running_cache.get(key) != running:
+                self._automation_running_cache[key] = running
+                self._re_evaluate_profile_for_automation(record)
         for profile_id, accounter in list(self._accounters.items()):
             profile = self._profiles.get(profile_id)
             if profile is None or not profile.get("enabled", True):
@@ -822,6 +911,8 @@ class EnergyAccountantManager:
                 total_delta += delta
                 changed = True
                 self._notify_profile(profile_id)
+        if self._accrue_automation_savings(now):
+            changed = True
         if changed:
             self._schedule_save()
         return total_delta
@@ -1027,6 +1118,8 @@ class EnergyAccountantManager:
         *,
         reference_power_entity: Any = _UNSET,
         reference_energy_entity: Any = _UNSET,
+        tariff_reuse_thermalaccountant: Any = _UNSET,
+        tariff: Any = _UNSET,
     ) -> dict[str, Any]:
         changed = False
         for key, value in (
@@ -1043,13 +1136,147 @@ class EnergyAccountantManager:
             if self._settings.get(key) != normalized:
                 self._settings[key] = normalized
                 changed = True
+        tariff_changed = False
+        if tariff_reuse_thermalaccountant is not _UNSET:
+            reuse = bool(tariff_reuse_thermalaccountant)
+            if bool(self._settings.get("tariff_reuse_thermalaccountant")) != reuse:
+                self._settings["tariff_reuse_thermalaccountant"] = reuse
+                changed = True
+                tariff_changed = True
+        if tariff is not _UNSET and tariff is not None:
+            if not isinstance(tariff, Mapping):
+                raise ValueError("Tariff settings must be an object")
+            normalized_tariff = normalize_tariff_settings(tariff, include_reuse=False)
+            for key, value in normalized_tariff.items():
+                if self._settings.get(key) != value:
+                    self._settings[key] = value
+                    changed = True
+                    tariff_changed = True
         if changed:
             self._settings.setdefault("reference_power_entity", None)
             self._settings.setdefault("reference_energy_entity", None)
             self._subscribe_reference()
             self._notify_residual()
+            if tariff_changed:
+                self._refresh_tariff_sync()
             self._schedule_save()
         return copy.deepcopy(self._settings)
+
+    # ------------------------------------------------------------------
+    # Tariff resolution and ThermalAccountant link
+    # ------------------------------------------------------------------
+
+    def _refresh_tariff_sync(self) -> None:
+        """Refresh the cached ThermalAccountant tariff config and snapshot."""
+        provider = read_tariff_provider(self.hass)
+        previous = self._tariff_sync
+        if provider.get("available"):
+            snapshot = copy.deepcopy(provider.get("snapshot") or {})
+            config = copy.deepcopy(provider.get("config") or {})
+            changed = (
+                not previous.get("available")
+                or previous.get("config") != config
+                or previous.get("snapshot") != snapshot
+            )
+            self._tariff_sync = {
+                "available": True,
+                "reason": None,
+                "contract_version": provider.get("contract_version"),
+                "currency": provider.get("currency"),
+                "config": config,
+                "snapshot": snapshot,
+                "synced_at": dt_util.now().isoformat(),
+            }
+            if changed:
+                self._schedule_save()
+        else:
+            if previous.get("available") or previous.get("reason") != provider.get("reason"):
+                self._tariff_sync["available"] = False
+                self._tariff_sync["reason"] = provider.get("reason")
+                self._schedule_save()
+
+    def _currency(self) -> str | None:
+        if self._settings.get("tariff_reuse_thermalaccountant"):
+            cached = self._tariff_sync.get("currency")
+            if isinstance(cached, str) and cached:
+                return cached
+        currency = getattr(getattr(self.hass, "config", None), "currency", None)
+        return str(currency) if currency else None
+
+    def _effective_tariff_config(self) -> tuple[dict[str, Any], bool]:
+        """Return the active tariff config and whether it comes from TA."""
+        reuse = bool(self._settings.get("tariff_reuse_thermalaccountant"))
+        if reuse:
+            cached = self._tariff_sync.get("config")
+            if isinstance(cached, Mapping):
+                config = {key: cached.get(key) for key in TARIFF_FIELDS}
+                return config, True
+            return {key: None for key in TARIFF_FIELDS}, True
+        return effective_tariff_settings(self._settings), False
+
+    def _resolve_tariff_now(self) -> dict[str, Any]:
+        config, reused = self._effective_tariff_config()
+        now_local = dt_util.now()
+        live_snapshot: Mapping[str, Any] | None = None
+        stale = False
+        if reused:
+            synced = self._tariff_sync
+            if synced.get("available") and isinstance(synced.get("snapshot"), Mapping):
+                live_snapshot = synced.get("snapshot")
+            else:
+                # Stale cached values stay visible in Settings but are not used
+                # for new cost accrual while the provider is away.
+                return {
+                    "enabled": True,
+                    "available": False,
+                    "source": "thermalaccountant",
+                    "stale": True,
+                    "tier": "unknown",
+                    "rate": None,
+                    "rate_unit": "",
+                    "next_change": None,
+                    "next_tier": None,
+                    "segments": [],
+                    "reason": "thermalaccountant_unavailable",
+                }
+        return resolve_tariff(
+            config,
+            state_getter(self.hass),
+            now_local=now_local,
+            source="thermalaccountant" if reused else "local",
+            stale=stale,
+            live_snapshot=live_snapshot,
+        )
+
+    def _settings_response(self) -> dict[str, Any]:
+        """Full settings payload including effective tariff and live state."""
+        if self._settings.get("tariff_reuse_thermalaccountant"):
+            self._refresh_tariff_sync()
+        config, reused = self._effective_tariff_config()
+        tariff_live = self._resolve_tariff_now()
+        synced = self._tariff_sync
+        available = bool(synced.get("available")) if reused else True
+        tariff_view: dict[str, Any] = {
+            "reuse": reused,
+            "source": "thermalaccountant" if reused else "local",
+            "read_only": reused,
+            "available": available,
+            "reason": synced.get("reason") if reused and not available else None,
+            "stale": reused and not available,
+            "synced_at": synced.get("synced_at") if reused else None,
+            "contract_version": synced.get("contract_version") if reused else None,
+            "currency": self._currency(),
+            "config": config,
+            "live": tariff_live,
+        }
+        if reused and isinstance(synced.get("snapshot"), Mapping):
+            tariff_view["cached_live"] = copy.deepcopy(synced.get("snapshot"))
+        return {
+            "settings": copy.deepcopy(self._settings),
+            "reference": self.reference_status(),
+            "residual": self.residual_state().as_dict(),
+            "tariff": tariff_view,
+        }
 
     def _reference_power_reading(self) -> tuple[float | None, bool, str | None]:
         entity_id = self._settings.get("reference_power_entity")
@@ -1115,10 +1342,247 @@ class EnergyAccountantManager:
         )
 
     def settings_payload(self) -> dict[str, Any]:
+        return self._settings_response()
+
+    # ------------------------------------------------------------------
+    # Suggested automations and savings ledgers
+    # ------------------------------------------------------------------
+
+    def list_automations_payload(self) -> dict[str, Any]:
+        """Return proposals, accepted automations and the savings summary."""
+        now_local = dt_util.now()
+        proposals = []
+        for proposal in self._automation_proposals:
+            if not isinstance(proposal, Mapping):
+                continue
+            item = copy.deepcopy(dict(proposal))
+            item["automation"] = self._automations.get(str(proposal.get("automation_id")))
+            if item.get("automation") is not None:
+                item["automation"] = automation_public(item["automation"], now_local)
+            proposals.append(item)
+        automations = []
+        for record in self._automations.values():
+            if not isinstance(record, Mapping):
+                continue
+            public = automation_public(record, now_local)
+            public["ha_automation"] = self._automation_entity_status(
+                str(record.get("automation_id") or record.get("id") or "")
+            )
+            automations.append(public)
+        automations.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
         return {
-            "settings": copy.deepcopy(self._settings),
-            "reference": self.reference_status(),
+            "proposals": proposals,
+            "automations": automations,
+            "savings": savings_summary(self._automations, now_local),
+        }
+
+    def scan_automations(self) -> dict[str, Any]:
+        """Run detectors and merge new proposals into the stored list."""
+        detected = detect_suggestions(
+            self._profiles,
+            existing_proposals=self._automation_proposals,
+            existing_automations=self._automations,
+            now=dt_util.now(),
+        )
+        merged, new_items = merge_proposals(self._automation_proposals, detected)
+        if new_items:
+            self._automation_proposals = merged
+            self._schedule_save()
+        return self.list_automations_payload()
+
+    def _find_automation_proposal(self, proposal_id: str) -> dict[str, Any]:
+        for proposal in self._automation_proposals:
+            if str(proposal.get("id")) == str(proposal_id):
+                return proposal
+        raise KeyError(proposal_id)
+
+    async def async_approve_automation(self, proposal_id: str) -> dict[str, Any]:
+        """Approve a proposal and prepare its HA automation for direct creation."""
+        proposal = self._find_automation_proposal(proposal_id)
+        if proposal.get("status") == PROPOSAL_DISMISSED:
+            raise ValueError("This suggestion was dismissed")
+        automation_id = str(proposal.get("automation_id") or proposal.get("id"))
+        existing = self._automations.get(automation_id)
+        if existing is not None and existing.get("status") != AUTOMATION_PENDING:
+            raise ValueError("This automation was already added")
+        record = new_automation_record(
+            proposal,
+            now=dt_util.now(),
+            currency=self._currency(),
+        )
+        self._automations[automation_id] = record
+        proposal["status"] = PROPOSAL_APPROVED
+        self._schedule_save()
+        return {
+            "record": automation_public(record, dt_util.now()),
+            "automation_id": automation_id,
+            "config": copy.deepcopy(record.get("automation_config")),
+        }
+
+    async def async_confirm_automation(self, proposal_id: str, automation_id: str | None = None) -> dict[str, Any]:
+        """Mark a pending automation active after Home Assistant created it."""
+        proposal = self._find_automation_proposal(proposal_id)
+        key = str(automation_id or proposal.get("automation_id") or proposal.get("id"))
+        record = self._automations.get(key)
+        if record is None:
+            raise ValueError("Approve the suggestion first")
+        if record.get("status") == AUTOMATION_ACTIVE:
+            return automation_public(record, dt_util.now())
+        if record.get("status") != AUTOMATION_PENDING:
+            raise ValueError("This automation is not waiting to be added")
+        now = dt_util.now()
+        record["status"] = AUTOMATION_ACTIVE
+        record["accepted_at"] = now.isoformat()
+        record["ledger"]["started_at"] = now.isoformat()
+        self._savings_last_mono[key] = self.clock()
+        self._automation_running_cache[key] = self._automation_running(record)
+        self._schedule_save()
+        self._re_evaluate_profile_for_automation(record)
+        return automation_public(record, now)
+
+    async def async_cancel_automation_add(self, proposal_id: str) -> dict[str, Any]:
+        """Revert a pending add after the Home Assistant config API refused it."""
+        proposal = self._find_automation_proposal(proposal_id)
+        key = str(proposal.get("automation_id") or proposal.get("id"))
+        record = self._automations.get(key)
+        if record is not None and record.get("status") == AUTOMATION_PENDING:
+            self._automations.pop(key, None)
+            proposal["status"] = "proposed"
+            self._schedule_save()
+            self._re_evaluate_profile_for_automation(record)
+        return self.list_automations_payload()
+
+    async def async_dismiss_automation(self, proposal_id: str) -> dict[str, Any]:
+        proposal = self._find_automation_proposal(proposal_id)
+        if proposal.get("status") != PROPOSAL_APPROVED:
+            proposal["status"] = PROPOSAL_DISMISSED
+            self._schedule_save()
+        return self.list_automations_payload()
+
+    async def async_set_automation_enabled(self, automation_id: str, enabled: bool) -> dict[str, Any]:
+        record = self._automations.get(str(automation_id))
+        if record is None:
+            raise KeyError(automation_id)
+        status = record.get("status")
+        if status not in (AUTOMATION_ACTIVE, AUTOMATION_PAUSED):
+            raise ValueError("This automation is not active")
+        record["status"] = AUTOMATION_ACTIVE if bool(enabled) else AUTOMATION_PAUSED
+        if record["status"] == AUTOMATION_ACTIVE:
+            self._savings_last_mono[str(automation_id)] = self.clock()
+        self._schedule_save()
+        self._re_evaluate_profile_for_automation(record)
+        return automation_public(record, dt_util.now())
+
+    async def async_delete_automation(self, automation_id: str) -> dict[str, Any]:
+        record = self._automations.pop(str(automation_id), None)
+        if record is not None:
+            proposal_id = str(record.get("proposal_id"))
+            for proposal in self._automation_proposals:
+                if str(proposal.get("id")) == proposal_id:
+                    proposal["status"] = "proposed"
+                    break
+            self._schedule_save()
+            self._re_evaluate_profile_for_automation(record)
+        return self.list_automations_payload()
+
+    def _re_evaluate_profile_for_automation(self, record: Mapping[str, Any]) -> None:
+        profile_id = str(record.get("profile_id") or "")
+        if profile_id in self._profiles:
+            self._evaluate_profile(profile_id)
+
+    def _accrue_automation_savings(self, now_mono: float) -> bool:
+        """Accrue active automations' ledgers since their last observation."""
+        if not self._automations:
+            return False
+        now_local = dt_util.now()
+        getter = state_getter(self.hass)
+        tariff = None
+        changed = False
+        for key, record in self._automations.items():
+            if not isinstance(record, dict):
+                continue
+            last = self._savings_last_mono.get(key)
+            self._savings_last_mono[key] = now_mono
+            if record.get("status") != AUTOMATION_ACTIVE or last is None:
+                continue
+            dt_seconds = now_mono - last
+            if dt_seconds <= 0:
+                continue
+            # Guard against a long pause or clock jump in one step.
+            dt_seconds = min(dt_seconds, 600.0)
+            if not self._automation_running(record):
+                continue
+            if not automation_condition_active(record, self._profiles, getter):
+                continue
+            raw_baseline = record.get("baseline")
+            baseline = raw_baseline if isinstance(raw_baseline, Mapping) else {}
+            try:
+                baseline_w = float(baseline.get("power_w") or 0.0)
+            except (TypeError, ValueError):
+                baseline_w = 0.0
+            if baseline_w <= 0:
+                continue
+            if tariff is None:
+                tariff = self._resolve_tariff_now()
+            rate = tariff.get("rate") if tariff.get("available") else None
+            accrue_savings(
+                record,
+                now_local=now_local,
+                dt_seconds=dt_seconds,
+                baseline_w=baseline_w,
+                actual_w=0.0,
+                rate=float(rate) if isinstance(rate, (int, float)) else None,
+            )
+            changed = True
+        return changed
+
+    def overview_payload(self) -> dict[str, Any]:
+        """Aggregate live state for the Overview tab."""
+        if self._settings.get("tariff_reuse_thermalaccountant"):
+            self._refresh_tariff_sync()
+        profiles = []
+        total_power = 0.0
+        total_energy = 0.0
+        available_count = 0
+        enabled_count = 0
+        for profile_id, profile in self._profiles.items():
+            if not isinstance(profile, Mapping):
+                continue
+            enabled = bool(profile.get("enabled", True))
+            if enabled:
+                enabled_count += 1
+            status = self.get_status(profile_id)
+            energy_kwh = self.profile_energy_kwh(profile_id)
+            if enabled and status.available and status.power_w is not None:
+                total_power += float(status.power_w)
+                available_count += 1
+            if enabled and energy_kwh is not None:
+                total_energy += float(energy_kwh)
+            profiles.append(
+                {
+                    "id": profile_id,
+                    "name": profile.get("name"),
+                    "enabled": enabled,
+                    "type": profile.get("type") or PROFILE_TYPE_TABLE,
+                    "power_w": status.power_w if status.available else None,
+                    "energy_kwh": energy_kwh,
+                    "available": status.available,
+                    "reason": status.reason,
+                    "automation_id": (status.details or {}).get("automation_id"),
+                }
+            )
+        profiles.sort(key=lambda item: -float(item.get("power_w") or 0.0))
+        now_local = dt_util.now()
+        return {
+            "power_w": total_power,
+            "energy_kwh": total_energy,
+            "enabled_profiles": enabled_count,
+            "available_profiles": available_count,
+            "profiles": profiles,
             "residual": self.residual_state().as_dict(),
+            "tariff": self._resolve_tariff_now(),
+            "savings": savings_summary(self._automations, now_local),
+            "currency": self._currency(),
         }
 
     # ------------------------------------------------------------------
