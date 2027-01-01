@@ -70,9 +70,10 @@ The integration is a single-instance hub. Device profiles are managed from the *
 
 1. Open the **EnergyAccountant** sidebar panel.
 2. In **Settings**, choose the electrical supply voltages and the whole-home power and energy sensors.
-3. In **Loads**, add device profiles for your loads:
-   - **Add measured device** for a device whose power depends on entity states or levels.
-   - **Use existing sensors** for a smart plug or other sensor that already exists in Home Assistant.
+3. In **Loads**, use **Add device** to create a device profile:
+   - **Estimate from device states** for a device whose power depends on entity states or levels.
+   - **Calculate energy from a power sensor** for a smart plug or other existing power sensor.
+   - **Read an existing energy sensor** for an energy total that already exists in Home Assistant.
    - **Integration estimates** at the bottom of Loads lists devices reported by another integration such as ThermalAccountant.
 4. Open a profile to choose a device type, enter a device rating, or run **Evaluate device**.
 5. Check the profile list for **Power**, **Energy**, recorded-by labels, and availability. Power becomes unavailable when required inputs or measured combinations are missing. Energy keeps its total and gaps are never filled in.
@@ -80,7 +81,7 @@ The integration is a single-instance hub. Device profiles are managed from the *
 ## Panel tabs
 
 - **Overview**: live power and energy, devices online, tariff state and price, lifetime and projected savings, whole-home comparison, unaccounted power, and period comparison.
-- **Loads**: device profiles, saved version and energy reset counts, live status, add buttons, and estimates from other integrations.
+- **Loads**: device profiles, saved version and energy reset counts, live status, **Add device**, and estimates from other integrations.
 - **Automations**: suggested automations, tracked automations with savings, and the yearly savings summary.
 - **Settings**: Electrical supply, Whole-home meter, Electricity tariff, and Shared configuration sync.
 
@@ -167,10 +168,10 @@ Multiple readings per combination are averaged. Empty values, non-numeric values
 
 ### Existing sensors
 
-Use **Use existing sensors** for a smart plug or other sensor that already exists in Home Assistant:
+Use **Add device** and choose **Read an existing energy sensor** or **Calculate energy from a power sensor** for a smart plug or other sensor that already exists in Home Assistant:
 
-- **Read the existing energy sensor**: requires an existing energy sensor and may optionally reference an existing power sensor. EnergyAccountant creates no recorded sensor or virtual device and never duplicates the existing energy total. The existing energy series is used for period comparison. This mode cannot reset energy totals or accept setting adjustments.
-- **Calculate energy from the power sensor**: requires an existing power sensor and no existing energy sensor. EnergyAccountant records a new energy sensor from the existing power sensor. The existing power sensor remains the live power reading. The panel shows which sensor is recorded by EnergyAccountant.
+- **Read an existing energy sensor**: requires an existing energy sensor and may optionally reference an existing power sensor. EnergyAccountant creates no recorded sensor or virtual device and never duplicates the existing energy total. The existing energy series is used for period comparison. This mode cannot reset energy totals or accept setting adjustments.
+- **Calculate energy from a power sensor**: requires an existing power sensor and no existing energy sensor. EnergyAccountant records a new energy sensor from the existing power sensor. The existing power sensor remains the live power reading. The panel shows which sensor is recorded by EnergyAccountant.
 
 Power and energy units are read from the entity unit attribute (`W`, `kW`, `Wh`, `kWh`) or an optional unit override, then converted to internal W and Wh. The energy source mode cannot change after the profile is saved. Create a new profile to change it.
 
