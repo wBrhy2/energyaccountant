@@ -10,15 +10,7 @@ from typing import Any
 
 from .const import DOMAIN
 
-__all__ = ["DOMAIN", "async_setup", "async_setup_entry", "async_unload_entry"]
-
-
-async def async_setup(hass: Any, config: Any) -> bool:
-    """Register websocket commands once when the integration loads."""
-    from . import websocket_api
-
-    websocket_api.async_register_commands(hass)
-    return True
+__all__ = ["DOMAIN", "async_setup_entry", "async_unload_entry"]
 
 
 async def async_setup_entry(hass: Any, entry: Any) -> bool:
