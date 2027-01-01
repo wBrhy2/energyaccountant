@@ -108,7 +108,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Any) ->
             "proposals": manager.proposal_counts(),
         },
         "providers": {
-            "status": "providers configured" if providers else "no providers",
+            "status": "integrations configured" if providers else "no integrations",
             "thermalaccountant_connected": bool(thermal and thermal.get("available")),
             "providers": providers,
         },

@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Set up EnergyAccountant",
-        "description": "Add the EnergyAccountant hub to this Home Assistant instance. Profiles are managed from the sidebar panel."
+        "description": "Add the EnergyAccountant hub to this Home Assistant instance. Device profiles are managed from the sidebar panel."
       }
     },
     "abort": {
@@ -19,16 +19,16 @@
         "name": "Energy"
       },
       "reference_power": {
-        "name": "Reference power"
+        "name": "Whole-home power"
       },
       "modeled_power": {
-        "name": "Modeled power"
+        "name": "Tracked devices power"
       },
       "residual_power": {
-        "name": "Residual power"
+        "name": "Unaccounted power"
       },
       "residual_status": {
-        "name": "Residual status"
+        "name": "Unaccounted power status"
       }
     }
   }

@@ -47,13 +47,13 @@ class EnergyAccountantEntity(SensorEntity):
             return None
         organization = profile.get("organization") or {}
         model = {
-            "table": "Table profile",
-            "external_energy": "External energy provider",
-            "estimator": "Estimator provider",
-        }.get(str(profile.get("type") or "table"), "Profile")
+            "table": "Measured device",
+            "external_energy": "Existing sensors",
+            "estimator": "Integration estimate",
+        }.get(str(profile.get("type") or "table"), "Device profile")
         return DeviceInfo(
             identifiers={(DOMAIN, self._profile_id)},
-            name=profile.get("name") or "EnergyAccountant profile",
+            name=profile.get("name") or "EnergyAccountant device",
             manufacturer=NAME,
             model=model,
             sw_version=VERSION,

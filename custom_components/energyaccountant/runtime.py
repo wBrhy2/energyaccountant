@@ -897,12 +897,12 @@ class EnergyAccountantManager:
                 old_config.get("provider") != new_config.get("provider")
                 or old_config.get("source_id") != new_config.get("source_id")
             ):
-                raise ValueError("Estimator profile provider and source_id cannot change; create a new profile")
+                raise ValueError("The integration and device ID cannot be changed after saving. Create a new device profile instead.")
         if config_changed and profile_type == PROFILE_TYPE_EXTERNAL_ENERGY:
             old_config = profile.get("config") or {}
             new_config = normalized_config or {}
             if old_config.get("accounting_mode") != new_config.get("accounting_mode"):
-                raise ValueError("External provider accounting_mode cannot change; create a new profile")
+                raise ValueError("Where the energy total comes from cannot be changed after saving. Create a new device profile instead.")
 
         if config_changed or enabled_changed:
             self._close_interval(profile_id)
@@ -950,7 +950,7 @@ class EnergyAccountantManager:
         if profile is None:
             raise KeyError(profile_id)
         if (profile.get("type") or PROFILE_TYPE_TABLE) != PROFILE_TYPE_TABLE:
-            raise ValueError("Breakdown selection applies to table profiles only")
+            raise ValueError("Splitting energy by state is only available for measured devices.")
         config = copy.deepcopy(profile["config"])
         config["breakdown_axis_id"] = axis_id
         return await self.async_update_profile(profile_id, config=config)
@@ -975,7 +975,7 @@ class EnergyAccountantManager:
         if profile is None:
             raise KeyError(profile_id)
         if accounter is None:
-            raise ValueError("Profile has no EnergyAccountant-owned energy sensor")
+            raise ValueError("This device profile does not have an EnergyAccountant energy sensor to reset.")
         if accounter.interval_open:
             accounter.tick(self.clock())
         old_generation = accounter.generation
@@ -1036,7 +1036,7 @@ class EnergyAccountantManager:
             if value is _UNSET:
                 continue
             if value is not None and not isinstance(value, str):
-                raise ValueError(f"{key} must be a string or null")
+                raise ValueError(f"{key} must be text or empty")
             normalized = value.strip() if isinstance(value, str) else None
             if not normalized:
                 normalized = None
@@ -1181,7 +1181,7 @@ class EnergyAccountantManager:
         reference_factor = self._energy_unit_factor(reference_entity, False)
         reference = SeriesInput(
             profile_id=None,
-            name="Whole-house reference",
+            name="Whole-home meter",
             entity_id=reference_entity,
             buckets=tuple(buckets_from_statistics_rows(reference_rows, reference_factor)),
         )
@@ -1452,7 +1452,7 @@ class EnergyAccountantManager:
         if profile is None:
             raise KeyError(profile_id)
         if (profile.get("type") or PROFILE_TYPE_TABLE) != PROFILE_TYPE_ESTIMATOR:
-            raise ValueError("Calibration applies only to estimator providers")
+            raise ValueError("Tuning is only available for integration estimates.")
         self._poll_providers()
         config = profile["config"]
         domain = str(config.get("provider"))
@@ -1465,7 +1465,7 @@ class EnergyAccountantManager:
                     ValidationIssue(
                         SEVERITY_ERROR,
                         reason or "provider_unavailable",
-                        "Estimator provider is unavailable for calibration.",
+                        "The estimate integration is unavailable, so tuning cannot run.",
                         {},
                     )
                 ]
@@ -1478,7 +1478,7 @@ class EnergyAccountantManager:
                     ValidationIssue(
                         SEVERITY_ERROR,
                         "no_calibration_schema",
-                        "Estimator provider does not declare calibration parameters.",
+                        "The estimate integration does not provide adjustable settings.",
                         {},
                     )
                 ]
@@ -1493,7 +1493,7 @@ class EnergyAccountantManager:
                     ValidationIssue(
                         SEVERITY_ERROR,
                         "provider_source_missing",
-                        "Provider source is missing; calibration cannot be proposed.",
+                        "The integration is not reporting this device, so settings cannot be suggested.",
                         {"source_id": source_id},
                     )
                 ]
@@ -1504,7 +1504,7 @@ class EnergyAccountantManager:
                     ValidationIssue(
                         SEVERITY_ERROR,
                         "source_unavailable",
-                        "Provider source has no current estimate; calibration response cannot be evaluated.",
+                        "The integration has no estimate for this device right now, so the suggestion cannot be checked.",
                         {"source_id": source_id},
                     )
                 ]
@@ -1536,7 +1536,7 @@ class EnergyAccountantManager:
                     ValidationIssue(
                         SEVERITY_ERROR,
                         "provider_unknown",
-                        "No adapter is registered for this estimator provider.",
+                        "No integration adapter is registered for this estimate.",
                         {"provider": domain},
                     )
                 ]
@@ -1618,28 +1618,28 @@ class EnergyAccountantManager:
     async def async_approve_calibration_proposal(self, proposal_id: str) -> dict[str, Any]:
         proposal = self._find_calibration_proposal(proposal_id)
         if proposal.get("status") != "proposed":
-            raise ValueError("Calibration proposal is not pending approval")
+            raise ValueError("This suggestion has already been decided.")
         profile_id = str(proposal.get("profile_id"))
         profile = self._profiles.get(profile_id)
         if profile is None:
-            raise ValueError("Profile not found")
+            raise ValueError("Device profile not found")
         if (profile.get("type") or PROFILE_TYPE_TABLE) != PROFILE_TYPE_ESTIMATOR:
-            raise ValueError("Calibration applies only to estimator providers")
+            raise ValueError("Tuning is only available for integration estimates.")
         config = profile["config"]
         domain = str(proposal.get("provider"))
         source_id = str(proposal.get("source_id"))
         if str(config.get("provider")) != domain or str(config.get("source_id")) != source_id:
-            raise ValueError("Profile provider source changed; calibration proposal is stale")
+            raise ValueError("The estimate source changed, so this suggestion is out of date.")
         self._refresh_and_reapply()
         snapshot = self._provider_snapshots.get(domain)
         if snapshot is None or not snapshot.available:
             reason = snapshot.reason if snapshot else "provider_unknown"
-            raise ValueError(f"Provider unavailable for calibration approval: {reason}")
+            raise ValueError(f"The estimate integration is unavailable, so this suggestion cannot be approved: {reason}")
         if (
             snapshot.model_version != proposal.get("schema_model_version")
             or snapshot.contract_version != proposal.get("schema_contract_version")
         ):
-            raise ValueError("Provider model or contract version changed; calibration proposal is stale")
+            raise ValueError("The integration version changed, so this suggestion is out of date.")
         schema = snapshot.calibration_schema
         parameters_schema = schema.get("parameters") if isinstance(schema, Mapping) else None
         validated, issues = validate_parameters(
@@ -1648,10 +1648,10 @@ class EnergyAccountantManager:
             require_all=True,
         )
         if validated is None:
-            raise ValueError("Invalid calibration parameters: " + "; ".join(issue.message for issue in issues))
+            raise ValueError("Invalid adjustment settings: " + "; ".join(issue.message for issue in issues))
         adapter = self._providers.get(domain)
         if adapter is None:
-            raise ValueError("No adapter is registered for this estimator provider")
+            raise ValueError("No estimate source is registered for this integration.")
         adapter.apply_calibration(source_id, validated)
         timestamp = now_iso()
         provider_calibration = self._calibration.get(domain)
@@ -1709,7 +1709,7 @@ class EnergyAccountantManager:
     ) -> dict[str, Any]:
         proposal = self._find_calibration_proposal(proposal_id)
         if proposal.get("status") != "proposed":
-            raise ValueError("Calibration proposal is not pending approval")
+            raise ValueError("This suggestion has already been decided.")
         proposal["status"] = "rejected"
         proposal["rejected_at"] = now_iso()
         proposal["note"] = note
@@ -1879,9 +1879,9 @@ class EnergyAccountantManager:
         if profile is None:
             raise KeyError(profile_id)
         if (profile.get("type") or PROFILE_TYPE_TABLE) != PROFILE_TYPE_TABLE:
-            raise ValueError("Only table profiles can be trained")
+            raise ValueError("Only measured devices can learn from history.")
         if end <= start:
-            raise ValueError("Training period end must be after start")
+            raise ValueError("The end time must be after the start time.")
 
         reference_energy_entity = self._settings.get("reference_energy_entity")
         reference_power_entity = self._settings.get("reference_power_entity")
@@ -1891,7 +1891,7 @@ class EnergyAccountantManager:
                     ValidationIssue(
                         SEVERITY_ERROR,
                         "reference_not_configured",
-                        "Configure a reference energy or power entity before training.",
+                        "Choose a whole-home power or energy sensor before learning from history.",
                         {},
                     )
                 ]
@@ -1910,7 +1910,7 @@ class EnergyAccountantManager:
                         ValidationIssue(
                             SEVERITY_ERROR,
                             "other_profile_missing_energy",
-                            "Another enabled profile has no energy entity for residual subtraction.",
+                            "Another enabled device profile has no energy sensor for subtracting its energy.",
                             {"profile_id": other_id, "name": other.get("name")},
                         )
                     ]
@@ -2016,7 +2016,7 @@ class EnergyAccountantManager:
     async def async_approve_proposal(self, proposal_id: str) -> dict[str, Any]:
         proposal = self._find_proposal(proposal_id)
         if proposal.get("status") != "proposed":
-            raise ValueError("Proposal is not pending approval")
+            raise ValueError("This suggestion has already been decided.")
         profile_id = str(proposal.get("profile_id"))
         updated = await self.async_update_profile(profile_id, config=proposal.get("config"))
         timestamp = now_iso()
@@ -2029,7 +2029,7 @@ class EnergyAccountantManager:
     async def async_reject_proposal(self, proposal_id: str, note: str | None = None) -> dict[str, Any]:
         proposal = self._find_proposal(proposal_id)
         if proposal.get("status") != "proposed":
-            raise ValueError("Proposal is not pending approval")
+            raise ValueError("This suggestion has already been decided.")
         proposal["status"] = "rejected"
         proposal["rejected_at"] = now_iso()
         proposal["note"] = note
@@ -2099,7 +2099,7 @@ class EnergyAccountantManager:
                 }
             normalized = profile["config"]
         else:
-            raise ValueError("Either config or profile_id is required")
+            raise ValueError("Either a configuration or a device profile ID is required")
 
         values = self._values_for_config(normalized)
         result: EvaluationResult = evaluate(

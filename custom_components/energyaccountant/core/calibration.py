@@ -120,19 +120,19 @@ def parse_parameters_schema(
     issues: list[ValidationIssue] = []
     if not isinstance(parameters, Mapping) or not parameters:
         return None, [
-            _issue(SEVERITY_ERROR, "no_calibration_schema", "Provider declares no calibration parameters.")
+            _issue(SEVERITY_ERROR, "no_calibration_schema", "This integration does not provide adjustable estimate settings.")
         ]
     specs: dict[str, ParameterSpec] = {}
     for name, raw in parameters.items():
         if not isinstance(name, str) or not name.strip():
-            issues.append(_issue(SEVERITY_ERROR, "invalid_calibration_schema", "Parameter name is invalid."))
+            issues.append(_issue(SEVERITY_ERROR, "invalid_calibration_schema", "An adjustable setting has an invalid name."))
             continue
         if not isinstance(raw, Mapping):
             issues.append(
                 _issue(
                     SEVERITY_ERROR,
                     "invalid_calibration_schema",
-                    f"Parameter {name!r} spec must be an object.",
+                    f"Setting {name!r} is not defined correctly.",
                     parameter=name,
                 )
             )
@@ -145,7 +145,7 @@ def parse_parameters_schema(
                 _issue(
                     SEVERITY_ERROR,
                     "invalid_calibration_schema",
-                    f"Parameter {name!r} needs numeric default, min and max.",
+                    f"Setting {name!r} needs numeric default, minimum and maximum values.",
                     parameter=name,
                 )
             )
@@ -155,7 +155,7 @@ def parse_parameters_schema(
                 _issue(
                     SEVERITY_ERROR,
                     "invalid_calibration_schema",
-                    f"Parameter {name!r} has min greater than max.",
+                    f"Setting {name!r} has a minimum greater than its maximum.",
                     parameter=name,
                 )
             )
@@ -165,7 +165,7 @@ def parse_parameters_schema(
                 _issue(
                     SEVERITY_ERROR,
                     "invalid_calibration_schema",
-                    f"Parameter {name!r} default is outside its bounds.",
+                    f"Setting {name!r} has a default outside its limits.",
                     parameter=name,
                 )
             )
@@ -208,7 +208,7 @@ def validate_parameters(
             _issue(
                 SEVERITY_ERROR,
                 "unknown_parameter",
-                f"Unknown calibration parameter(s): {', '.join(sorted(str(key) for key in unknown))}.",
+                f"Unknown setting(s): {', '.join(sorted(str(key) for key in unknown))}.",
                 parameters=sorted(str(key) for key in unknown),
             )
         )
@@ -223,7 +223,7 @@ def validate_parameters(
                 _issue(
                     SEVERITY_ERROR,
                     "missing_parameter",
-                    f"Calibration parameter {name!r} is required.",
+                    f"Setting {name!r} is required.",
                     parameter=name,
                 )
             )
@@ -239,7 +239,7 @@ def validate_parameters(
                 _issue(
                     SEVERITY_ERROR,
                     "invalid_parameter_value",
-                    f"Calibration parameter {name!r} must be a finite number.",
+                    f"Setting {name!r} must be a number.",
                     parameter=name,
                     value=raw_value,
                 )
@@ -250,7 +250,7 @@ def validate_parameters(
                 _issue(
                     SEVERITY_ERROR,
                     "parameter_out_of_bounds",
-                    f"Calibration parameter {name!r} value {number} is outside [{spec.minimum}, {spec.maximum}].",
+                    f"Setting {name!r} value {number} is outside the allowed range {spec.minimum} to {spec.maximum}.",
                     parameter=name,
                     value=number,
                     minimum=spec.minimum,
@@ -399,7 +399,7 @@ def propose_calibration(
             _issue(
                 SEVERITY_ERROR,
                 "provider_response_failed",
-                "The provider model did not return a usable response for the current parameters.",
+                "The integration did not return a usable estimate for the current settings.",
             )
         ]
         return CalibrationResult("rejected", issues, diagnostics)
@@ -444,7 +444,7 @@ def propose_calibration(
             _issue(
                 SEVERITY_ERROR,
                 "insufficient_evidence",
-                f"Need at least {min_evidence_samples} usable evidence samples; found {len(used)}.",
+                f"Need at least {min_evidence_samples} usable samples; found {len(used)}.",
                 usable=len(used),
                 excluded=dict(excluded),
             )
@@ -454,7 +454,7 @@ def propose_calibration(
                 _issue(
                     SEVERITY_ERROR,
                     "version_mismatch",
-                    "Evidence was recorded under a different provider contract or model version.",
+                    "Some samples were recorded with a different integration version.",
                     excluded=dict(excluded),
                 )
             )
@@ -485,7 +485,7 @@ def propose_calibration(
             _issue(
                 SEVERITY_ERROR,
                 "insufficient_evidence",
-                "Too few usable evidence samples remain after outlier filtering.",
+                "Not enough usable samples remain after excluding unusual periods.",
                 usable=len(used),
                 excluded=dict(excluded),
             )
@@ -508,7 +508,7 @@ def propose_calibration(
                 _issue(
                     SEVERITY_ERROR,
                     "unexplained_change",
-                    "The observed household difference exceeds what the declared calibration bounds can explain; it is not treated as efficiency evidence.",
+                    "The difference in whole-house usage is larger than these settings can explain, so it is not treated as a real efficiency change.",
                     observed_scale_ratio=target_ratio,
                     achievable_ratio_range=[achievable_low, achievable_high],
                 )
@@ -558,7 +558,7 @@ def propose_calibration(
             _issue(
                 SEVERITY_WARNING,
                 "evidence_excluded",
-                "Some evidence samples were excluded from calibration fitting.",
+                "Some samples were excluded from the calculation.",
                 excluded=dict(excluded),
             )
         )
@@ -567,7 +567,7 @@ def propose_calibration(
             _issue(
                 SEVERITY_WARNING,
                 "no_meaningful_change",
-                "The evidence does not support a meaningful calibration change within bounds.",
+                "The samples do not support a meaningful adjustment within the allowed limits.",
             )
         )
         diagnostics["evidence"] = {
@@ -585,8 +585,8 @@ def propose_calibration(
     )
     diagnostics["within_bounds"] = True
     diagnostics["certainty_note"] = (
-        "Proposal is shrunk toward the current calibration; certainty is lower outside "
-        "the observed modes, part-load and delivered-output ranges."
+        "This suggestion is pulled toward the current settings, and it is less certain outside "
+        "the observed modes, load levels and output ranges."
     )
     return CalibrationResult(
         status="proposed",

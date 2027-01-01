@@ -155,7 +155,7 @@ def _normalize_baseline(
     if baseline is None:
         return _default_baseline(axes)
     if not isinstance(baseline, Mapping):
-        issues.append(_issue(SEVERITY_ERROR, "invalid_baseline", "baseline_coordinate must be an object."))
+        issues.append(_issue(SEVERITY_ERROR, "invalid_baseline", "The always-on combination is not valid."))
         return None
     result: dict[str, Any] = {}
     for axis in axes:
@@ -165,7 +165,7 @@ def _normalize_baseline(
                 _issue(
                     SEVERITY_ERROR,
                     "invalid_baseline",
-                    f"baseline_coordinate is missing axis {axis['label']!r}.",
+                    f"The always-on combination is missing input {axis['label']!r}.",
                     axis_id=axis_id,
                 )
             )
@@ -178,7 +178,7 @@ def _normalize_baseline(
                     _issue(
                         SEVERITY_ERROR,
                         "invalid_baseline",
-                        f"Baseline level {value!r} is not a level of axis {axis['label']!r}.",
+                        f"The always-on value {value!r} does not match any listed value for input {axis['label']!r}.",
                         axis_id=axis_id,
                     )
                 )
@@ -190,7 +190,7 @@ def _normalize_baseline(
                     _issue(
                         SEVERITY_ERROR,
                         "invalid_baseline",
-                        f"Baseline level {value!r} is not a level of axis {axis['label']!r}.",
+                        f"The always-on value {value!r} does not match any listed value for input {axis['label']!r}.",
                         axis_id=axis_id,
                     )
                 )
@@ -508,7 +508,7 @@ def train_table_profile(
         )
     except Exception as exc:
         issues.append(
-            _issue(SEVERITY_ERROR, "invalid_config", f"Cannot train an invalid table profile config: {exc}")
+            _issue(SEVERITY_ERROR, "invalid_config", f"The device profile needs fixing before learning from history: {exc}")
         )
         return TrainingResult("rejected", issues, diagnostics)
 
@@ -521,7 +521,7 @@ def train_table_profile(
             _issue(
                 SEVERITY_ERROR,
                 "too_many_cells",
-                f"The trainer supports up to {TRAINER_MAX_CELLS} grid cells; this grid has {cell_count}.",
+                f"Learning from history supports up to {TRAINER_MAX_CELLS} combinations; this device profile has {cell_count}.",
                 grid_size=cell_count,
             )
         )
@@ -561,7 +561,7 @@ def train_table_profile(
             _issue(
                 SEVERITY_ERROR,
                 "insufficient_samples",
-                f"Need at least {required} valid stable windows for this profile; found {n}.",
+                f"Need at least {required} usable time windows; found {n}.",
                 valid_windows=n,
                 required=required,
             )
@@ -614,7 +614,7 @@ def train_table_profile(
             _issue(
                 SEVERITY_WARNING,
                 "weak_excitation",
-                "Some axis levels or grid cells were never observed in the training period.",
+                "Some input values or combinations never occurred during this period.",
                 unobserved_levels=diagnostics["unobserved_levels"],
                 unobserved_cells=len(unobserved_cells),
             )
@@ -624,7 +624,7 @@ def train_table_profile(
             _issue(
                 SEVERITY_WARNING,
                 "confounded_axes",
-                "Some axes move together in the training data, so their effects are confounded.",
+                "Some inputs always changed together during this period, so their effects cannot be separated.",
                 pairs=confounded_pairs,
             )
         )
@@ -633,7 +633,7 @@ def train_table_profile(
             _issue(
                 SEVERITY_WARNING,
                 "collinearity",
-                "The training design is collinear or rank deficient; some cell values are not uniquely determined.",
+                "The recorded states do not vary enough to determine every combination separately.",
                 rank=rank,
                 observed=len(observed_indices),
                 max_abs_correlation=max_corr,
@@ -752,7 +752,7 @@ def train_table_profile(
 
     if not proposed_cells:
         issues.append(
-            _issue(SEVERITY_ERROR, "no_excited_cells", "No grid cell was observed in the training period.")
+            _issue(SEVERITY_ERROR, "no_excited_cells", "None of the combinations occurred during this period.")
         )
         diagnostics["context_terms"] = context_coefficients(final_coefficients)
         return TrainingResult("rejected", issues, diagnostics)
@@ -790,7 +790,7 @@ def train_table_profile(
                 _issue(
                     SEVERITY_WARNING,
                     "measurement_mismatch",
-                    "The fitted table differs substantially from existing measurements.",
+                    "The learned values differ significantly from the measurements already entered.",
                     max_abs_difference_w=max_diff,
                     count=len(comparison_entries),
                 )

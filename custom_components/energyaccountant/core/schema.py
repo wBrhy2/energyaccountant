@@ -133,7 +133,7 @@ def make_cell(readings: Iterable[Any]) -> dict[str, Any]:
     """Build a canonical cell by averaging one or more readings."""
     normalized = _normalize_readings(list(readings))
     if normalized is None:
-        raise ValueError("Cell readings must be a non-empty list of non-negative numbers")
+        raise ValueError("Enter one or more non-negative power readings in watts.")
     watts = sum(normalized) / len(normalized)
     return {CELL_WATTS: watts, CELL_READINGS: normalized}
 
@@ -150,7 +150,7 @@ def _normalize_axis(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_axis",
-                f"Axis {index + 1} must be an object.",
+                f"Input {index + 1} is not valid.",
                 index=index,
             )
         )
@@ -162,7 +162,7 @@ def _normalize_axis(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_axis",
-                f"Axis {index + 1} needs a stable ID.",
+                f"Input {index + 1} is missing an internal ID.",
                 index=index,
             )
         )
@@ -173,7 +173,7 @@ def _normalize_axis(
                 _issue(
                     SEVERITY_ERROR,
                     "duplicate_axis_id",
-                    f"Axis ID {axis_id!r} is used more than once.",
+                    "Two inputs have the same internal ID.",
                     axis_id=axis_id,
                 )
             )
@@ -186,7 +186,7 @@ def _normalize_axis(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_axis",
-                f"Axis {axis_id or index + 1} has an unknown kind.",
+                f"Input {axis_id or index + 1} has an unknown value type.",
                 index=index,
                 axis_id=axis_id,
             )
@@ -195,7 +195,7 @@ def _normalize_axis(
 
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
-        label = axis_id if isinstance(axis_id, str) and axis_id else f"Axis {index + 1}"
+        label = axis_id if isinstance(axis_id, str) and axis_id else f"Input {index + 1}"
     label = label.strip()
 
     source_entity = raw.get("source_entity")
@@ -204,7 +204,7 @@ def _normalize_axis(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_axis",
-                f"Axis {label!r} needs a source entity.",
+                f"Input {label!r} needs a Home Assistant entity.",
                 index=index,
                 axis_id=axis_id,
             )
@@ -220,7 +220,7 @@ def _normalize_axis(
                 _issue(
                     SEVERITY_ERROR,
                     "invalid_axis",
-                    f"Axis {label!r} has an invalid attribute.",
+                    f"Input {label!r} has an invalid attribute name.",
                     axis_id=axis_id,
                 )
             )
@@ -242,7 +242,7 @@ def _normalize_axis(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_levels",
-                f"Axis {label!r} needs at least one level.",
+                f"Input {label!r} needs at least one value.",
                 axis_id=axis_id,
             )
         )
@@ -251,7 +251,7 @@ def _normalize_axis(
             _issue(
                 SEVERITY_ERROR,
                 "too_many_levels",
-                f"Axis {label!r} has more than {MAX_LEVELS_PER_AXIS} levels.",
+                f"Input {label!r} can have at most {MAX_LEVELS_PER_AXIS} values.",
                 axis_id=axis_id,
             )
         )
@@ -264,7 +264,7 @@ def _normalize_axis(
                     _issue(
                         SEVERITY_ERROR,
                         "invalid_levels",
-                        f"Axis {label!r} has a non-numeric level.",
+                        f"Input {label!r} has a value that is not a number.",
                         axis_id=axis_id,
                         level=level,
                     )
@@ -276,7 +276,7 @@ def _normalize_axis(
                 _issue(
                     SEVERITY_ERROR,
                     "duplicate_level",
-                    f"Axis {label!r} has duplicate numeric levels.",
+                    f"Input {label!r} has duplicate number values.",
                     axis_id=axis_id,
                 )
             )
@@ -289,7 +289,7 @@ def _normalize_axis(
                     _issue(
                         SEVERITY_ERROR,
                         "invalid_levels",
-                        f"Axis {label!r} has a categorical level that is not a non-empty string.",
+                        f"Input {label!r} has an empty state value.",
                         axis_id=axis_id,
                         level=level,
                     )
@@ -301,7 +301,7 @@ def _normalize_axis(
                 _issue(
                     SEVERITY_ERROR,
                     "duplicate_level",
-                    f"Axis {label!r} has duplicate categorical levels.",
+                    f"Input {label!r} has duplicate state values.",
                     axis_id=axis_id,
                 )
             )
@@ -421,7 +421,7 @@ def _validate_cell_coordinate(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_cell",
-                f"Cell key {key!r} is not valid.",
+                "A measured combination is malformed.",
                 key=key,
             )
         )
@@ -431,7 +431,7 @@ def _validate_cell_coordinate(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_cell",
-                "A cell does not cover exactly the profile axes.",
+                "A measured combination is missing one or more inputs.",
                 key=key,
                 coordinate=coordinate,
             )
@@ -447,7 +447,7 @@ def _validate_cell_coordinate(
                     _issue(
                         SEVERITY_ERROR,
                         "invalid_cell",
-                        f"Cell uses unknown level {value!r} for axis {axis['label']!r}.",
+                        f"The value {value!r} does not match any listed value for input {axis['label']!r}.",
                         key=key,
                         axis_id=axis_id,
                     )
@@ -460,7 +460,7 @@ def _validate_cell_coordinate(
                     _issue(
                         SEVERITY_ERROR,
                         "invalid_cell",
-                        f"Cell uses unknown level {value!r} for axis {axis['label']!r}.",
+                        f"The value {value!r} does not match any listed value for input {axis['label']!r}.",
                         key=key,
                         axis_id=axis_id,
                     )
@@ -476,7 +476,7 @@ def _validate_cell_coordinate(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_cell",
-                "Cell key is not in canonical form.",
+                "A measured combination has an unexpected format.",
                 key=key,
             )
         )
@@ -495,14 +495,14 @@ def analyze_config(
     """
     issues: list[ValidationIssue] = []
     if not isinstance(config, Mapping):
-        issues.append(_issue(SEVERITY_ERROR, "invalid_config", "Profile config must be an object."))
+        issues.append(_issue(SEVERITY_ERROR, "invalid_config", "The device profile settings are not valid."))
         return None, issues
 
     raw_axes = config.get("axes")
     axes: list[dict[str, Any]] = []
     if not isinstance(raw_axes, (list, tuple)) or not raw_axes:
         issues.append(
-            _issue(SEVERITY_ERROR, "invalid_axes", "A table profile needs at least one axis.")
+            _issue(SEVERITY_ERROR, "invalid_axes", "A measured device profile needs at least one input.")
         )
         raw_axes = []
     elif len(raw_axes) > MAX_AXES:
@@ -510,7 +510,7 @@ def analyze_config(
             _issue(
                 SEVERITY_ERROR,
                 "too_many_axes",
-                f"A table profile supports at most {MAX_AXES} axes.",
+                f"A measured device profile can have at most {MAX_AXES} inputs.",
             )
         )
 
@@ -531,7 +531,7 @@ def analyze_config(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_breakdown_axis",
-                "Breakdown axis must reference one of the profile axes.",
+                "Choose a device input to split energy by.",
                 breakdown_axis_id=breakdown_axis_id,
             )
         )
@@ -541,7 +541,7 @@ def analyze_config(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_breakdown_axis",
-                "Breakdown axis must be a categorical axis.",
+                "Energy can only be split by a choice input.",
                 breakdown_axis_id=breakdown_axis_id,
             )
         )
@@ -552,12 +552,12 @@ def analyze_config(
     if raw_cells is None:
         raw_cells = {}
     if not isinstance(raw_cells, Mapping):
-        issues.append(_issue(SEVERITY_ERROR, "invalid_cell", "Cells must be a mapping."))
+        issues.append(_issue(SEVERITY_ERROR, "invalid_cell", "The measured combinations are not valid."))
         raw_cells = {}
     for key, raw_cell in raw_cells.items():
         if not isinstance(key, str):
             issues.append(
-                _issue(SEVERITY_ERROR, "invalid_cell", "Cell keys must be strings.", key=key)
+                _issue(SEVERITY_ERROR, "invalid_cell", "A measured combination is not valid.", key=key)
             )
             continue
         cell = _normalize_cell(raw_cell)
@@ -566,7 +566,7 @@ def analyze_config(
                 _issue(
                     SEVERITY_ERROR,
                     "invalid_cell_value",
-                    "Cell measurement must be a non-negative number or a list of readings.",
+                    "Enter one or more non-negative power readings in watts.",
                     key=key,
                 )
             )
@@ -593,7 +593,7 @@ def analyze_config(
             _issue(
                 SEVERITY_ERROR,
                 "too_many_cells",
-                f"The grid has {total_cells} cells; the limit is {MAX_CELLS}.",
+                f"This would create {total_cells} combinations; the limit is {MAX_CELLS}.",
                 grid_size=total_cells,
             )
         )
@@ -602,7 +602,7 @@ def analyze_config(
             _issue(
                 SEVERITY_WARNING,
                 "large_grid",
-                f"The grid has {total_cells} cells, which is large to measure and edit.",
+                f"This would create {total_cells} combinations, which is a lot to fill in.",
                 grid_size=total_cells,
             )
         )
@@ -614,7 +614,7 @@ def analyze_config(
                 _issue(
                     SEVERITY_WARNING,
                     "missing_corners",
-                    f"{len(missing)} grid cell(s) have no measurement and will evaluate as unavailable.",
+                    f"{len(missing)} combination(s) have no measurement, so estimates will be unavailable when they are needed.",
                     count=len(missing),
                     coordinates=missing,
                 )
@@ -624,7 +624,7 @@ def analyze_config(
                     _issue(
                         SEVERITY_WARNING,
                         "missing_corner",
-                        "A required grid cell has no measurement.",
+                        "This combination has not been measured yet.",
                         coordinate=coordinate,
                     )
                 )
@@ -639,12 +639,22 @@ ACCOUNTING_MODE_OWN_ENERGY = "own_energy"
 ACCOUNTING_MODES = (ACCOUNTING_MODE_READ_ONLY, ACCOUNTING_MODE_OWN_ENERGY)
 
 
+_FIELD_LABELS = {
+    "power_entity": "Power sensor",
+    "energy_entity": "Energy sensor",
+    "power_unit": "Power unit",
+    "energy_unit": "Energy unit",
+    "provider": "Integration",
+    "source_id": "Device ID in integration",
+}
+
+
 def _optional_text(raw: Any, field: str, issues: list[ValidationIssue]) -> str | None:
     if raw is None:
         return None
     if not isinstance(raw, str):
         issues.append(
-            _issue(SEVERITY_ERROR, "invalid_config", f"{field} must be a string or null.", field=field)
+            _issue(SEVERITY_ERROR, "invalid_config", f"{_FIELD_LABELS.get(field, field)} must be text or left empty.", field=field)
         )
         return None
     text = raw.strip()
@@ -661,7 +671,7 @@ def _optional_unit(
         return None
     if not isinstance(raw, str):
         issues.append(
-            _issue(SEVERITY_ERROR, "invalid_unit", f"{field} must be a string or null.", field=field)
+            _issue(SEVERITY_ERROR, "invalid_unit", f"{_FIELD_LABELS.get(field, field)} must be text or left empty.", field=field)
         )
         return None
     unit = raw.strip()
@@ -672,7 +682,7 @@ def _optional_unit(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_unit",
-                f"{field} {unit!r} is not supported; use one of {', '.join(sorted(supported))}.",
+                f"{_FIELD_LABELS.get(field, field)} {unit!r} is not supported. Use one of: {', '.join(sorted(supported))}.",
                 field=field,
                 unit=unit,
             )
@@ -687,7 +697,7 @@ def analyze_external_config(
     """Validate and normalize an external energy provider config."""
     issues: list[ValidationIssue] = []
     if not isinstance(config, Mapping):
-        return None, [_issue(SEVERITY_ERROR, "invalid_config", "Provider config must be an object.")]
+        return None, [_issue(SEVERITY_ERROR, "invalid_config", "The device profile settings are not valid.")]
 
     power_entity = _optional_text(config.get("power_entity"), "power_entity", issues)
     energy_entity = _optional_text(config.get("energy_entity"), "energy_entity", issues)
@@ -700,7 +710,7 @@ def analyze_external_config(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_accounting_mode",
-                f"accounting_mode must be one of {', '.join(ACCOUNTING_MODES)}.",
+                "How energy is tracked is not valid.",
                 accounting_mode=accounting_mode,
             )
         )
@@ -709,7 +719,7 @@ def analyze_external_config(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_external_config",
-                "An external energy provider needs a power entity, an energy entity, or both.",
+                "Choose at least one power sensor or energy sensor.",
             )
         )
     if accounting_mode == ACCOUNTING_MODE_READ_ONLY and energy_entity is None:
@@ -717,7 +727,7 @@ def analyze_external_config(
             _issue(
                 SEVERITY_ERROR,
                 "invalid_accounting_mode",
-                "Read-only mode requires an external energy sensor. Use own_energy to accrue from a power sensor.",
+                "Reading an existing sensor needs an energy sensor. To create an energy sensor from a power sensor, choose that option instead.",
             )
         )
     if accounting_mode == ACCOUNTING_MODE_OWN_ENERGY:
@@ -726,7 +736,7 @@ def analyze_external_config(
                 _issue(
                     SEVERITY_ERROR,
                     "ownership_conflict",
-                    "Supplying an external energy sensor and owning accrual for the same load is invalid.",
+                    "Do not choose an existing energy sensor when EnergyAccountant should create the energy sensor.",
                 )
             )
         if power_entity is None:
@@ -734,7 +744,7 @@ def analyze_external_config(
                 _issue(
                     SEVERITY_ERROR,
                     "invalid_accounting_mode",
-                    "Own-energy mode requires an external power sensor.",
+                    "Creating an energy sensor requires a power sensor.",
                 )
             )
 
@@ -762,16 +772,16 @@ def analyze_estimator_config(
     """Validate and normalize an estimator provider source config."""
     issues: list[ValidationIssue] = []
     if not isinstance(config, Mapping):
-        return None, [_issue(SEVERITY_ERROR, "invalid_config", "Provider config must be an object.")]
+        return None, [_issue(SEVERITY_ERROR, "invalid_config", "The device profile settings are not valid.")]
     provider = _optional_text(config.get("provider"), "provider", issues)
     source_id = _optional_text(config.get("source_id"), "source_id", issues)
     if provider is None:
         issues.append(
-            _issue(SEVERITY_ERROR, "invalid_config", "Estimator profile needs a provider identifier.")
+            _issue(SEVERITY_ERROR, "invalid_config", "Choose the integration that provides the estimate.")
         )
     if source_id is None:
         issues.append(
-            _issue(SEVERITY_ERROR, "invalid_config", "Estimator profile needs a source ID.")
+            _issue(SEVERITY_ERROR, "invalid_config", "Choose a device from the integration.")
         )
     if any(issue.severity == SEVERITY_ERROR for issue in issues):
         return None, issues
@@ -796,7 +806,7 @@ def analyze_typed_config(
         return analyze_external_config(config)
     if profile_type == PROFILE_TYPE_ESTIMATOR:
         return analyze_estimator_config(config)
-    return None, [_issue(SEVERITY_ERROR, "invalid_profile_type", f"Unknown profile type {profile_type!r}.")]
+    return None, [_issue(SEVERITY_ERROR, "invalid_profile_type", "This device profile type is not supported.")]
 
 
 def normalize_typed_config(
@@ -831,19 +841,19 @@ def cells_from_list(
     cells: dict[str, dict[str, Any]] = {}
     for entry in entries:
         if not isinstance(entry, Mapping):
-            raise ValueError("Cell entry must be an object")
+            raise ValueError("A measured combination is not valid.")
         coordinate = entry.get("coordinate")
         if not isinstance(coordinate, Mapping):
-            raise ValueError("Cell entry needs a coordinate")
+            raise ValueError("A measured combination is missing its input values.")
         key = canonical_cell_key(axes, coordinate)
         if key in cells:
-            raise ValueError(f"Duplicate cell for coordinate {coordinate!r}")
+            raise ValueError("The same combination appears more than once.")
         if entry.get("readings") is not None:
             cells[key] = make_cell(entry["readings"])
         elif entry.get("watts") is not None:
             cells[key] = make_cell([entry["watts"]])
         else:
-            raise ValueError("Cell entry needs readings or watts")
+            raise ValueError("Enter one or more power readings in watts.")
     return cells
 
 
@@ -885,7 +895,7 @@ def analyze_public_config(
 ) -> tuple[dict[str, Any] | None, list[ValidationIssue]]:
     """Validate and normalize a config that may carry websocket-style cell lists."""
     if not isinstance(config, Mapping):
-        return None, [_issue(SEVERITY_ERROR, "invalid_config", "Profile config must be an object.")]
+        return None, [_issue(SEVERITY_ERROR, "invalid_config", "The device profile settings are not valid.")]
     base_norm, base_issues = analyze_config(
         {
             "axes": config.get("axes"),
@@ -912,19 +922,19 @@ def analyze_public_config(
         for entry in raw_cells:
             try:
                 if not isinstance(entry, Mapping):
-                    raise ValueError("Cell entry must be an object")
+                    raise ValueError("A measured combination is not valid.")
                 coordinate = entry.get("coordinate")
                 if not isinstance(coordinate, Mapping):
-                    raise ValueError("Cell entry needs a coordinate")
+                    raise ValueError("A measured combination is missing its input values.")
                 key = canonical_cell_key(base_norm["axes"], coordinate)
                 if key in cells:
-                    raise ValueError(f"Duplicate cell for coordinate {coordinate!r}")
+                    raise ValueError("The same combination appears more than once.")
                 if entry.get("readings") is not None:
                     cells[key] = make_cell(entry["readings"])
                 elif entry.get("watts") is not None:
                     cells[key] = make_cell([entry["watts"]])
                 else:
-                    raise ValueError("Cell entry needs readings or watts")
+                    raise ValueError("Enter one or more power readings in watts.")
             except (ValueError, TypeError) as exc:
                 cell_issues.append(
                     _issue(
@@ -937,7 +947,7 @@ def analyze_public_config(
         if cell_issues:
             return None, cell_issues
     else:
-        return None, [_issue(SEVERITY_ERROR, "invalid_cell", "Cells must be a list or mapping.")]
+        return None, [_issue(SEVERITY_ERROR, "invalid_cell", "The measured combinations are not valid.")]
 
     return analyze_config(
         {

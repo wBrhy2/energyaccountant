@@ -193,7 +193,10 @@ class ThermalAccountantAdapter:
                 domain=self.domain,
                 available=False,
                 reason="version_mismatch",
-                error=f"provider contract {contract!r}, schema contract {schema_contract!r}, supported {self.supported_contract_version}",
+                error=(
+                    f"Integration API version {contract} and settings version {schema_contract} "
+                    f"are not compatible with supported version {self.supported_contract_version}."
+                ),
                 contract_version=contract,
                 model_version=model_version,
                 supported_contract_version=self.supported_contract_version,
@@ -307,13 +310,13 @@ class ThermalAccountantAdapter:
         """Delegate accepted calibration parameters to the provider."""
         provider = self._current_provider()
         if provider is None:
-            raise RuntimeError("Provider is not available")
+            raise RuntimeError("The estimate integration is not loaded.")
         setter = getattr(provider, "set_calibration", None)
         if not callable(setter):
-            raise RuntimeError("Provider does not accept calibration")
+            raise RuntimeError("The estimate integration does not accept adjustments.")
         result = setter(source_id, dict(parameters))
         if not isinstance(result, Mapping):
-            raise ValueError("Provider returned invalid calibration result")
+            raise ValueError("The estimate integration returned an invalid adjustment result.")
         return dict(result)
 
     def preview_calibration(
@@ -332,11 +335,11 @@ class ThermalAccountantAdapter:
         """
         provider = self._current_provider()
         if provider is None:
-            raise RuntimeError("Provider is not available")
+            raise RuntimeError("The estimate integration is not loaded.")
         setter = getattr(provider, "set_calibration", None)
         estimate_sources = getattr(provider, "estimate_sources", None)
         if not callable(setter) or not callable(estimate_sources):
-            raise RuntimeError("Provider does not support calibration preview")
+            raise RuntimeError("The estimate integration does not support previewing adjustments.")
 
         def _read_source_power() -> tuple[float | None, dict[str, Any] | None]:
             sources = estimate_sources()

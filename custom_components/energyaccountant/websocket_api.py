@@ -141,7 +141,7 @@ async def websocket_get_profile(
         return
     payload = _profile_payload(manager, msg["profile_id"])
     if payload is None:
-        connection.send_error(msg["id"], "not_found", "Profile not found")
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
         return
     connection.send_result(
         msg["id"],
@@ -172,11 +172,11 @@ async def websocket_get_revision(
         return
     profile = manager.get_profile(msg["profile_id"])
     if profile is None:
-        connection.send_error(msg["id"], "not_found", "Profile not found")
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
         return
     snapshot = revision_config(profile, msg["revision"])
     if snapshot is None:
-        connection.send_error(msg["id"], "not_found", "Revision not found")
+        connection.send_error(msg["id"], "not_found", "Saved version not found")
         return
     connection.send_result(msg["id"], {"revision": snapshot})
 
@@ -207,11 +207,11 @@ async def websocket_save_profile(
     if profile_id:
         existing = manager.get_profile(profile_id)
         if existing is None:
-            connection.send_error(msg["id"], "not_found", "Profile not found")
+            connection.send_error(msg["id"], "not_found", "Device profile not found")
             return
         profile_type = existing.get("type") or PROFILE_TYPE_TABLE
         if "profile_type" in msg and msg["profile_type"] != profile_type:
-            connection.send_error(msg["id"], "invalid_format", "Profile type cannot change")
+            connection.send_error(msg["id"], "invalid_format", "The device profile type cannot be changed")
             return
         issues: list[Any] = []
         normalized = None
@@ -236,7 +236,7 @@ async def websocket_save_profile(
                             {
                                 "severity": "error",
                                 "code": "immutable_source",
-                                "message": "Estimator profile provider and source_id cannot change; create a new profile for a new source series.",
+                                "message": "The integration and device ID cannot be changed after saving. Create a new device profile for a different device.",
                                 "context": {},
                             }
                         ],
@@ -255,7 +255,7 @@ async def websocket_save_profile(
                             {
                                 "severity": "error",
                                 "code": "immutable_accounting_mode",
-                                "message": "External provider accounting mode cannot change; create a new profile.",
+                                "message": "Where the energy total comes from cannot be changed after saving. Create a new device profile instead.",
                                 "context": {},
                             }
                         ],
@@ -291,7 +291,7 @@ async def websocket_save_profile(
         return
 
     if "name" not in msg or "config" not in msg:
-        connection.send_error(msg["id"], "invalid_format", "Creating a profile requires name and config")
+        connection.send_error(msg["id"], "invalid_format", "A new device profile needs a name and configuration")
         return
     profile_type = msg.get("profile_type", PROFILE_TYPE_TABLE)
     normalized, issues = analyze_typed_config(msg["config"], profile_type)
@@ -345,7 +345,7 @@ async def websocket_delete_profile(
     try:
         await manager.async_delete_profile(msg["profile_id"])
     except KeyError:
-        connection.send_error(msg["id"], "not_found", "Profile not found")
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
         return
     connection.send_result(msg["id"], {"deleted": True})
 
@@ -390,7 +390,7 @@ async def websocket_preview_profile(
         connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
         return
     if msg.get("config") is None and not msg.get("profile_id"):
-        connection.send_error(msg["id"], "invalid_format", "Provide config or profile_id")
+        connection.send_error(msg["id"], "invalid_format", "Provide a configuration or a device profile ID")
         return
     profile_type = msg.get("profile_type", PROFILE_TYPE_TABLE)
     try:
@@ -400,7 +400,7 @@ async def websocket_preview_profile(
             profile_type=profile_type,
         )
     except KeyError:
-        connection.send_error(msg["id"], "not_found", "Profile not found")
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
         return
     except (ValueError, ProfileConfigError) as exc:
         connection.send_error(msg["id"], "invalid_format", str(exc))
@@ -426,7 +426,7 @@ async def websocket_set_breakdown(
     try:
         await manager.async_set_breakdown(msg["profile_id"], msg["breakdown_axis_id"])
     except KeyError:
-        connection.send_error(msg["id"], "not_found", "Profile not found")
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
         return
     except ProfileConfigError as exc:
         connection.send_result(
@@ -460,7 +460,7 @@ async def websocket_reset_energy(
     try:
         entry = await manager.async_reset_energy(msg["profile_id"])
     except KeyError:
-        connection.send_error(msg["id"], "not_found", "Profile not found")
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
         return
     except ValueError as exc:
         connection.send_error(msg["id"], "not_owned", str(exc))
@@ -574,13 +574,13 @@ async def websocket_reconcile_period(
         start = _parse_iso_datetime(msg["start"])
         end = _parse_iso_datetime(msg["end"])
     except ValueError as exc:
-        connection.send_error(msg["id"], "invalid_format", f"Invalid ISO datetime: {exc}")
+        connection.send_error(msg["id"], "invalid_format", f"The date and time is not valid: {exc}")
         return
     if end <= start:
-        connection.send_error(msg["id"], "invalid_format", "end must be after start")
+        connection.send_error(msg["id"], "invalid_format", "The end time must be after the start time.")
         return
     if (end - start).total_seconds() > 366 * 86400:
-        connection.send_error(msg["id"], "invalid_format", "Period is limited to 366 days")
+        connection.send_error(msg["id"], "invalid_format", "The period can be at most 366 days long.")
         return
     report = await manager.async_reconcile_period(start, end)
     connection.send_result(msg["id"], report)
@@ -611,13 +611,13 @@ async def websocket_train_profile(
         start = _parse_iso_datetime(msg["start"])
         end = _parse_iso_datetime(msg["end"])
     except ValueError as exc:
-        connection.send_error(msg["id"], "invalid_format", f"Invalid ISO datetime: {exc}")
+        connection.send_error(msg["id"], "invalid_format", f"The date and time is not valid: {exc}")
         return
     if end <= start:
-        connection.send_error(msg["id"], "invalid_format", "end must be after start")
+        connection.send_error(msg["id"], "invalid_format", "The end time must be after the start time.")
         return
     if (end - start).total_seconds() > 90 * 86400:
-        connection.send_error(msg["id"], "invalid_format", "Training period is limited to 90 days")
+        connection.send_error(msg["id"], "invalid_format", "History learning can cover at most 90 days.")
         return
     try:
         result = await manager.async_train_profile(
@@ -629,7 +629,7 @@ async def websocket_train_profile(
             seed=int(msg.get("seed", 0)),
         )
     except KeyError:
-        connection.send_error(msg["id"], "not_found", "Profile not found")
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
         return
     except ValueError as exc:
         connection.send_error(msg["id"], "invalid_format", str(exc))
@@ -672,7 +672,7 @@ async def websocket_get_proposal(
         return
     proposal = manager.get_proposal(msg["proposal_id"])
     if proposal is None:
-        connection.send_error(msg["id"], "not_found", "Proposal not found")
+        connection.send_error(msg["id"], "not_found", "Suggestion not found")
         return
     connection.send_result(msg["id"], {"proposal": proposal})
 
@@ -694,7 +694,7 @@ async def websocket_approve_proposal(
     try:
         result = await manager.async_approve_proposal(msg["proposal_id"])
     except KeyError:
-        connection.send_error(msg["id"], "not_found", "Proposal not found")
+        connection.send_error(msg["id"], "not_found", "Suggestion not found")
         return
     except ValueError as exc:
         connection.send_error(msg["id"], "invalid_state", str(exc))
@@ -726,7 +726,7 @@ async def websocket_reject_proposal(
     try:
         proposal = await manager.async_reject_proposal(msg["proposal_id"], msg.get("note"))
     except KeyError:
-        connection.send_error(msg["id"], "not_found", "Proposal not found")
+        connection.send_error(msg["id"], "not_found", "Suggestion not found")
         return
     except ValueError as exc:
         connection.send_error(msg["id"], "invalid_state", str(exc))
@@ -751,7 +751,7 @@ async def websocket_propose_calibration(
     try:
         result = await manager.async_propose_calibration(msg["profile_id"])
     except KeyError:
-        connection.send_error(msg["id"], "not_found", "Profile not found")
+        connection.send_error(msg["id"], "not_found", "Device profile not found")
         return
     except ValueError as exc:
         connection.send_error(msg["id"], "invalid_format", str(exc))
@@ -795,7 +795,7 @@ async def websocket_get_calibration_proposal(
         return
     proposal = manager.get_calibration_proposal(msg["proposal_id"])
     if proposal is None:
-        connection.send_error(msg["id"], "not_found", "Calibration proposal not found")
+        connection.send_error(msg["id"], "not_found", "Adjustment suggestion not found")
         return
     connection.send_result(msg["id"], {"proposal": proposal})
 
@@ -817,7 +817,7 @@ async def websocket_approve_calibration_proposal(
     try:
         result = await manager.async_approve_calibration_proposal(msg["proposal_id"])
     except KeyError:
-        connection.send_error(msg["id"], "not_found", "Calibration proposal not found")
+        connection.send_error(msg["id"], "not_found", "Adjustment suggestion not found")
         return
     except ValueError as exc:
         connection.send_error(msg["id"], "invalid_state", str(exc))
@@ -853,7 +853,7 @@ async def websocket_reject_calibration_proposal(
             msg["proposal_id"], msg.get("note")
         )
     except KeyError:
-        connection.send_error(msg["id"], "not_found", "Calibration proposal not found")
+        connection.send_error(msg["id"], "not_found", "Adjustment suggestion not found")
         return
     except ValueError as exc:
         connection.send_error(msg["id"], "invalid_state", str(exc))
