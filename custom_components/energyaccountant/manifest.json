@@ -2,14 +2,14 @@
   "domain": "energyaccountant",
   "name": "EnergyAccountant",
   "after_dependencies": ["recorder"],
+  "categories": ["energy.meters_monitoring"],
   "codeowners": ["@julien"],
   "config_flow": true,
   "dependencies": ["http", "frontend", "websocket_api"],
   "documentation": "https://github.com/wBrhy2/energyaccountant",
-  "issue_tracker": "https://github.com/wBrhy2/energyaccountant/issues",
   "integration_type": "hub",
   "iot_class": "local_polling",
-  "categories": ["energy.meters_monitoring"],
+  "issue_tracker": "https://github.com/wBrhy2/energyaccountant/issues",
   "requirements": [],
-  "version": "0.1.6"
+  "version": "0.1.7"
 }
