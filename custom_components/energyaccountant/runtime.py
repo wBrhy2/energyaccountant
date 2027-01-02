@@ -19,6 +19,7 @@ from homeassistant.helpers.event import async_track_state_change_event, async_tr
 from homeassistant.util import dt as dt_util
 
 from . import history_loader, recorder_query
+from .automation_inventory import async_build_inventory
 from .const import (
     CALIBRATION_EVIDENCE_INTERVAL_SECONDS,
     CALIBRATION_EVIDENCE_MAX_SAMPLES,
@@ -31,6 +32,12 @@ from .const import (
     TICK_INTERVAL_SECONDS,
 )
 from .core.accounting import ProfileAccounter
+from .core.automation_catalog import catalog_payload
+from .core.automation_discovery import (
+    apply_proposal_selection,
+    detect_catalog_proposals,
+    mapping_guidance_payload,
+)
 from .core.automations import (
     AUTOMATION_ACTIVE,
     AUTOMATION_PAUSED,
@@ -1587,13 +1594,41 @@ class EnergyAccountantManager:
             "savings": savings_summary(self._automations, now_local),
         }
 
+    def automation_catalog_payload(self) -> dict[str, Any]:
+        """Return the declared automation catalog."""
+        return catalog_payload()
+
+    def automation_inventory_snapshot(self) -> dict[str, Any]:
+        """Build a fresh inventory snapshot from Home Assistant registries."""
+        return async_build_inventory(self.hass)
+
+    def automation_mapping_guidance(self) -> dict[str, Any]:
+        """Return catalog, entity map and ranking guidance for an LLM."""
+        inventory = self.automation_inventory_snapshot()
+        return mapping_guidance_payload(
+            inventory,
+            proposals=self._automation_proposals,
+            catalog=catalog_payload(),
+        )
+
     def scan_automations(self) -> dict[str, Any]:
         """Run detectors and merge new proposals into the stored list."""
+        now = dt_util.now()
         detected = detect_suggestions(
             self._profiles,
             existing_proposals=self._automation_proposals,
             existing_automations=self._automations,
-            now=dt_util.now(),
+            now=now,
+        )
+        inventory = self.automation_inventory_snapshot()
+        detected.extend(
+            detect_catalog_proposals(
+                inventory,
+                profiles=self._profiles,
+                existing_proposals=self._automation_proposals + detected,
+                existing_automations=self._automations,
+                now=now,
+            )
         )
         merged, new_items = merge_proposals(self._automation_proposals, detected)
         if new_items:
@@ -1607,17 +1642,37 @@ class EnergyAccountantManager:
                 return proposal
         raise KeyError(proposal_id)
 
-    async def async_approve_automation(self, proposal_id: str) -> dict[str, Any]:
+    async def async_approve_automation(
+        self,
+        proposal_id: str,
+        *,
+        selections: Mapping[str, Any] | None = None,
+        options: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Approve a proposal and prepare its HA automation for direct creation."""
         proposal = self._find_automation_proposal(proposal_id)
         if proposal.get("status") == PROPOSAL_DISMISSED:
             raise ValueError("This suggestion was dismissed")
-        automation_id = str(proposal.get("automation_id") or proposal.get("id"))
+        selected_proposal = proposal
+        if proposal.get("path_id") and (selections or options):
+            selected_proposal = apply_proposal_selection(
+                proposal,
+                selections=selections,
+                options=options,
+            )
+            # Preserve the stable suggestion ID while the generated automation
+            # ID follows the user's selected targets.
+            proposal["selected_bindings"] = copy.deepcopy(selected_proposal.get("selected_bindings"))
+            proposal["options"] = copy.deepcopy(selected_proposal.get("options"))
+            proposal["config"] = copy.deepcopy(selected_proposal.get("config"))
+            proposal["automation_id"] = selected_proposal.get("automation_id")
+            proposal["roles"] = copy.deepcopy(selected_proposal.get("roles"))
+        automation_id = str(selected_proposal.get("automation_id") or selected_proposal.get("id"))
         existing = self._automations.get(automation_id)
         if existing is not None and existing.get("status") != AUTOMATION_PENDING:
             raise ValueError("This automation was already added")
         record = new_automation_record(
-            proposal,
+            selected_proposal,
             now=dt_util.now(),
             currency=self._currency(),
         )

@@ -703,6 +703,8 @@ async def websocket_scan_automations(
     {
         vol.Required("type"): "energyaccountant/approve_automation",
         vol.Required("proposal_id"): str,
+        vol.Optional("selections"): dict,
+        vol.Optional("options"): dict,
     }
 )
 @websocket_api.async_response
@@ -714,7 +716,11 @@ async def websocket_approve_automation(
         connection.send_error(msg["id"], "not_loaded", "EnergyAccountant is not loaded")
         return
     try:
-        result = await manager.async_approve_automation(msg["proposal_id"])
+        result = await manager.async_approve_automation(
+            msg["proposal_id"],
+            selections=msg.get("selections"),
+            options=msg.get("options"),
+        )
     except (KeyError, ValueError) as exc:
         connection.send_error(msg["id"], "invalid_format", str(exc))
         return

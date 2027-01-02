@@ -24,6 +24,7 @@ from .const import (
     PROFILE_TYPE_EXTERNAL_ENERGY,
     PROFILE_TYPE_TABLE,
 )
+from .core.automation_catalog import build_automation_config, stable_automation_id
 from .core.categories import list_category_definitions
 from .core.profile import profile_ownership, profile_to_public
 from .core.rating import compare_power_to_rating
@@ -43,7 +44,12 @@ API_PROMPT = (
     "energy reset count. Only saved readings, real power sensors, integration "
     "estimates, and active switch-off automations add energy. Approval tools change "
     "future settings or saved readings and never rewrite past energy totals. Read a "
-    "profile or suggestion before approving or saving it."
+    "profile or suggestion before approving or saving it. Automation tools can map "
+    "Home Assistant entities to the automation catalog. Use "
+    "energyaccountant__get_automation_mapping_guidance before proposing a mapping. "
+    "Prefer same-device and same-area candidates, show close alternatives, and treat "
+    "lights, computers, media and network clients as inferred presence rather than "
+    "direct occupancy."
 )
 
 
@@ -541,14 +547,81 @@ def _register_tools(hass: HomeAssistant) -> list[Any]:
         name = "energyaccountant__scan_automations"
         title = "Find automation suggestions"
         description = (
-            "Scan measured device profiles for standby power that a switch-off "
-            "automation can remove. Returns the updated suggestions and automations."
+            "Scan measured profiles and the Home Assistant entity inventory for "
+            "standby, idle, presence, water heater, dehumidifier, solar, price and "
+            "load-shedding automation proposals. Returns updated suggestions with "
+            "ranked entity candidates and close alternatives."
         )
         parameters = vol.Schema({})
         idempotent = True
 
         async def async_call(self, hass: HomeAssistant, tool_input: Any, llm_context: Any) -> Any:
             return _tool_result(_manager(hass).scan_automations())
+
+    class ListAutomationCatalogTool(BaseTool):
+        name = "energyaccountant__list_automation_catalog"
+        title = "List the automation catalog"
+        description = (
+            "Return every automation kind and path, its roles, option schema, "
+            "helpers, savings model and safety constraints."
+        )
+        parameters = vol.Schema({})
+        read_only = True
+        idempotent = True
+
+        async def async_call(self, hass: HomeAssistant, tool_input: Any, llm_context: Any) -> Any:
+            return _tool_result(_manager(hass).automation_catalog_payload())
+
+    class GetAutomationMappingGuidanceTool(BaseTool):
+        name = "energyaccountant__get_automation_mapping_guidance"
+        title = "Get entity mapping guidance"
+        description = (
+            "Return the catalog, the current Home Assistant entity and device "
+            "inventory, current proposals, heuristic ranking rules and a prompt for "
+            "mapping entities to automation paths. Does not change anything."
+        )
+        parameters = vol.Schema({})
+        read_only = True
+        idempotent = True
+
+        async def async_call(self, hass: HomeAssistant, tool_input: Any, llm_context: Any) -> Any:
+            return _tool_result(_manager(hass).automation_mapping_guidance())
+
+    class PreviewAutomationConfigTool(BaseTool):
+        name = "energyaccountant__preview_automation_config"
+        title = "Preview an automation config"
+        description = (
+            "Build a Home Assistant automation config from a catalog path, explicit "
+            "role bindings and option values. Returns a preview only and never adds "
+            "or changes an automation."
+        )
+        parameters = vol.Schema(
+            {
+                vol.Required("path_id"): str,
+                vol.Required("bindings"): dict,
+                vol.Optional("options", default={}): dict,
+                vol.Optional("name"): vol.Any(None, str),
+            }
+        )
+        read_only = True
+        idempotent = True
+
+        async def async_call(self, hass: HomeAssistant, tool_input: Any, llm_context: Any) -> Any:
+            args = tool_input.tool_args
+            try:
+                target = args["bindings"].get("target")
+                targets = target if isinstance(target, list) else ([target] if target else [])
+                automation_id = stable_automation_id("preview", str(args["path_id"]), [str(item) for item in targets])
+                config = build_automation_config(
+                    str(args["path_id"]),
+                    automation_id=automation_id,
+                    bindings=args["bindings"],
+                    options=args.get("options"),
+                    name=args.get("name"),
+                )
+            except (KeyError, ValueError, TypeError) as exc:
+                raise HomeAssistantError(str(exc)) from exc
+            return _tool_result({"path_id": args["path_id"], "automation_id": automation_id, "config": config})
 
     class DismissAutomationTool(BaseTool):
         name = "energyaccountant__dismiss_automation"
@@ -1034,6 +1107,9 @@ def _register_tools(hass: HomeAssistant) -> list[Any]:
         ListEnergyResetsTool(),
         ReconcilePeriodTool(),
         ListAutomationsTool(),
+        ListAutomationCatalogTool(),
+        GetAutomationMappingGuidanceTool(),
+        PreviewAutomationConfigTool(),
         ScanAutomationsTool(),
         DismissAutomationTool(),
         SetAutomationEnabledTool(),

@@ -269,7 +269,13 @@ def new_automation_record(
         "id": str(proposal.get("automation_id") or proposal.get("id")),
         "proposal_id": str(proposal.get("id")),
         "kind": str(proposal.get("kind")),
-        "profile_id": str(proposal.get("profile_id")),
+        "path_id": proposal.get("path_id"),
+        "savings_model": (proposal.get("path") or {}).get("savings_model")
+        if isinstance(proposal.get("path"), Mapping)
+        else None,
+        "roles": copy.deepcopy(proposal.get("roles")),
+        "options": copy.deepcopy(proposal.get("options")),
+        "profile_id": str(proposal.get("profile_id") or ""),
         "profile_name": str(proposal.get("profile_name") or ""),
         "name": str(proposal.get("title") or ""),
         "status": AUTOMATION_PENDING,

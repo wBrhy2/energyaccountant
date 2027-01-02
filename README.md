@@ -351,7 +351,15 @@ The Electricity tariff card in Settings configures time-of-use pricing:
 
 ### Suggested automations and savings
 
-EnergyAccountant can suggest a standby cut-off automation for a measured device:
+EnergyAccountant suggests automations from a declarative catalog. The catalog covers standby and idle cutoff, occupancy auto-off with direct or inferred presence, run-time limits, off-windows, price and solar windows, pool pumps, EV charging, water heaters, dehumidifiers, appliance deferral, cycle notifications, load shedding and battery dispatch. It also includes forgotten-load prompts based on logical evidence such as an empty home, stopped activity, high power while away, or a finished cycle, plus exterior lighting paths driven by sunrise and sunset timing and outdoor name or area keywords. General HVAC climate control stays with ThermalAccountant. Water heaters and dehumidifiers stay with EnergyAccountant, including entities exposed through `climate` when the user confirms the mapping.
+
+Each catalog path declares its roles, options, helpers, savings model and safety rules. A proposal shows the selected entity for each role plus ranked alternatives, with the reason each candidate ranked where it did. Ranking uses device identity, area and floor, attributes, units, names and labels. Global roles such as price, solar surplus and whole-home power are not penalized by area. Local roles such as presence and humidity prefer the same area. Close calls stay visible.
+
+Occupancy can use direct presence or inferred activity from lights, computers, media, network clients and power activity. Inferred presence is labeled as weaker, and the user selects which proxies count. When a role can accept several targets, the panel shows checkboxes. Options are editable before adding.
+
+The current measured ledger remains the constant-power standby ledger. The catalog declares the other savings models so proposals and mappings do not claim measured savings where the model is not yet implemented.
+
+The original standby cut-off detector remains:
 
 - The detector needs a measured device with one choice input. The input must have an off, standby, idle, sleep, or power-off value that still draws at least 1 W.
 - The device needs a linked entity from the profile that is a controllable switch, input boolean, light, or fan. The linked entity must differ from the state input entity.
@@ -398,14 +406,15 @@ Tools cover these groups:
 - Overview and settings: `get_overview`, `get_settings`, `save_settings`, `list_device_types`.
 - Device profiles: `list_profiles`, `get_profile`, `validate_profile`, `preview_profile`, `save_profile`, `delete_profile`, `reset_energy`, `list_energy_resets`.
 - Energy comparison: `reconcile_period`.
-- Automations: `list_automations`, `scan_automations`, `dismiss_automation`, `set_automation_enabled`, `delete_automation`. Adding a Home Assistant automation card stays in the panel because the Home Assistant automation config API is HTTP-only.
+- Automations: `list_automations`, `list_automation_catalog`, `get_automation_mapping_guidance`, `preview_automation_config`, `scan_automations`, `dismiss_automation`, `set_automation_enabled`, `delete_automation`. Adding a Home Assistant automation card stays in the panel because the Home Assistant automation config API is HTTP-only. External LLMs can read the catalog and entity map, preview a mapping and leave the final add to the user.
 - History suggestions: `train_profile`, `list_history_suggestions`, `get_history_suggestion`, `approve_history_suggestion`, `reject_history_suggestion`.
 - Setting adjustment suggestions: `propose_setting_changes`, `list_setting_suggestions`, `get_setting_suggestion`, `approve_setting_suggestion`, `reject_setting_suggestion`.
 - Evaluation and learning: `start_evaluation`, `stop_evaluation`, `get_evaluation`, `confirm_evaluation`, `apply_evaluation`, `list_learning`, `apply_learning`, `get_detected_activity`.
 
 Tool arguments:
 
-- `get_overview`, `list_profiles`, `list_device_types`, `get_settings`, `list_automations`, `scan_automations`: no arguments.
+- `get_overview`, `list_profiles`, `list_device_types`, `get_settings`, `list_automations`, `list_automation_catalog`, `get_automation_mapping_guidance`, `scan_automations`: no arguments.
+- `preview_automation_config`: `path_id`, `bindings`, optional `options`, optional `name`.
 - `get_profile`, `delete_profile`, `reset_energy`, `get_evaluation`, `confirm_evaluation`, `stop_evaluation`: `profile_id`.
 - `list_energy_resets`, `list_history_suggestions`, `list_setting_suggestions`, `list_learning`, `get_detected_activity`: optional `profile_id`.
 - `validate_profile`: `config`, optional `profile_type` (`table`, `external_energy`, or `estimator`, default `table`).
