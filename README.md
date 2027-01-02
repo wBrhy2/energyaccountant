@@ -195,7 +195,7 @@ Integration estimate profiles reference an integration and a device ID:
 
 A device type describes the electrical behavior of a device. It holds expected states such as off, standby, running, or heating with typical watts. It can hold typical surge watts and duration, a typical cycle period and duty, program stages, parameters, entity fields, and safe evaluation plans. The device type selected in the profile editor supplies these defaults. Learned values and saved readings take priority. A device type never changes the energy total.
 
-The library includes 13 types:
+The library includes 18 types:
 
 - `refrigerator_compressor`: Refrigerator, freezer or compressor.
 - `dishwasher`: Dishwasher or wet appliance.
@@ -210,8 +210,15 @@ The library includes 13 types:
 - `computer_or_storage`: Computer, server or storage.
 - `electronics_standby`: Electronics with standby.
 - `ev_charger`: EV charger.
+- `clothes_dryer_vented`: Vented clothes dryer.
+- `clothes_dryer_condenser`: Condensing clothes dryer.
+- `clothes_dryer_heat_pump`: Heat-pump clothes dryer.
+- `dehumidifier_refrigerative`: Refrigerative dehumidifier.
+- `dehumidifier_desiccant`: Desiccant dehumidifier.
 
-Dishwashers and washing machines default to guided manual programs. Compressor types default to watching natural cycles, with an optional single monitored start. Computers and storage default to observation because cutting power can lose data. The library reports `library_version: 2`.
+Dishwashers, washing machines and clothes dryers default to guided manual programs. Compressor types default to watching natural cycles. Refrigerative dehumidifiers also default to observation so evaluation does not short-cycle the compressor. Computers and storage default to observation because cutting power can lose data. Desiccant dehumidifiers default to observation. The library reports `library_version: 3`.
+
+Dryers and dehumidifiers separate heat from moisture. A vented dryer and a desiccant dehumidifier send warm moist exhaust outside, so they are not simple room heat sources. Condensing dryers, heat-pump dryers and refrigerative dehumidifiers keep most heat indoors and drain or collect condensate. Heat-pump drying efficiency is not a space-heating COP.
 
 ### Electrical supply and device rating
 

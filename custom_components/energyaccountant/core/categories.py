@@ -17,7 +17,7 @@ from typing import Any
 
 from .units import to_float
 
-CATEGORY_LIBRARY_VERSION = 2
+CATEGORY_LIBRARY_VERSION = 3
 
 
 def _parameter(
@@ -119,6 +119,176 @@ def _control_entities(description: str = "On/off control or state entity for thi
             purpose="control",
             description=description,
         ),
+    }
+
+
+def _dryer_power(
+    *,
+    running_w: float,
+    surge_w: float,
+    stages: list[tuple[str, str, float, float]],
+    period_s: float,
+) -> dict[str, Any]:
+    return {
+        "profile": "cycle_program",
+        "states": [
+            _state("off", "Off", typical_w=0.0, roles=["off"], levels=["off"]),
+            _state("standby", "Standby", typical_w=2.0, roles=["standby"], levels=["standby"]),
+            _state("running", "Running", typical_w=running_w, roles=["on"], levels=["on"]),
+        ],
+        "stages": [
+            {
+                "id": stage_id,
+                "label": label,
+                "typical_w": typical_w,
+                "typical_duration_s": duration_s,
+            }
+            for stage_id, label, typical_w, duration_s in stages
+        ],
+        "surge": {"typical_w": surge_w, "duration_s": 1.0},
+        "cycle": {
+            "typical_period_s": period_s,
+            "period_minutes_param": "cycle_duration_minutes",
+        },
+        "default_plan": "guided_program",
+        "test_plans": [
+            _plan(
+                "guided_program",
+                "Guided full program",
+                "guided",
+                description="Turn the dryer off, then start one full program and let it run.",
+                steps=[
+                    {
+                        "id": "off",
+                        "label": "Off",
+                        "prompt": "Turn the clothes dryer off and leave it off.",
+                        "state": "off",
+                        "record_s": 20,
+                    },
+                    {
+                        "id": "running",
+                        "label": "Full program",
+                        "prompt": "Start one full drying program and leave it running.",
+                        "state": "on",
+                        "record_s": period_s,
+                        "observe_stages": True,
+                    },
+                ],
+            ),
+            _plan(
+                "observe_program",
+                "Watch a running program",
+                "observe",
+                description="Record one full program started by hand without switching the dryer.",
+                duration_s=period_s,
+                observe_stages=True,
+            ),
+        ],
+    }
+
+
+def _refrigerative_dehumidifier_power(period_s: float, duty: float) -> dict[str, Any]:
+    return {
+        "profile": "cycling_compressor",
+        "states": [
+            _state("off", "Off", typical_w=0.0, roles=["off"], levels=["off"]),
+            _state("standby", "Standby", typical_w=1.0, roles=["standby"], levels=["standby"]),
+            _state(
+                "running",
+                "Dehumidifying",
+                typical_w_param="running_power_w",
+                roles=["on"],
+                levels=["on"],
+            ),
+        ],
+        "surge": {"typical_w": 800.0, "duration_s": 1.5},
+        "cycle": {
+            "typical_period_s": period_s,
+            "period_minutes_param": "cycling_period_minutes",
+            "typical_duty": duty,
+            "duty_param": "compressor_duty",
+        },
+        "default_plan": "observe_cycle",
+        "test_plans": [
+            _plan(
+                "observe_cycle",
+                "Watch normal dehumidifying cycles",
+                "observe",
+                description="Record natural compressor cycles without changing the humidistat.",
+                duration_s=7200,
+            ),
+            _plan(
+                "guided_cycle",
+                "Guided manual steps",
+                "guided",
+                description="Follow prompts to measure the off and dehumidifying states by hand.",
+                steps=[
+                    {
+                        "id": "off",
+                        "label": "Off",
+                        "prompt": "Turn the dehumidifier off and leave it off.",
+                        "state": "off",
+                        "record_s": 20,
+                    },
+                    {
+                        "id": "running",
+                        "label": "Dehumidifying",
+                        "prompt": "Set the humidistat to call for dehumidifying and let the compressor run.",
+                        "state": "on",
+                        "record_s": 120,
+                    },
+                ],
+            ),
+        ],
+    }
+
+
+def _desiccant_dehumidifier_power() -> dict[str, Any]:
+    return {
+        "profile": "on_off",
+        "states": [
+            _state("off", "Off", typical_w=0.0, roles=["off"], levels=["off"]),
+            _state("standby", "Standby", typical_w=2.0, roles=["standby"], levels=["standby"]),
+            _state(
+                "running",
+                "Regenerating",
+                typical_w_param="running_power_w",
+                roles=["on"],
+                levels=["on"],
+            ),
+        ],
+        "default_plan": "observe",
+        "test_plans": [
+            _plan(
+                "observe",
+                "Watch normal use",
+                "observe",
+                description="Record normal dehumidifying and regeneration without switching the appliance.",
+                duration_s=3600,
+            ),
+            _plan(
+                "guided_step",
+                "Guided manual steps",
+                "guided",
+                description="Follow prompts to switch the dehumidifier off and on.",
+                steps=[
+                    {
+                        "id": "off",
+                        "label": "Off",
+                        "prompt": "Turn the dehumidifier off and leave it off.",
+                        "state": "off",
+                        "record_s": 20,
+                    },
+                    {
+                        "id": "running",
+                        "label": "Dehumidifying",
+                        "prompt": "Turn the dehumidifier on and leave it running.",
+                        "state": "on",
+                        "record_s": 60,
+                    },
+                ],
+            ),
+        ],
     }
 
 
@@ -786,6 +956,314 @@ CATEGORY_DEFINITIONS: list[dict[str, Any]] = [
                 purpose="axis_categorical",
                 description="Optional switch or sensor that says when a cycle is active.",
             ),
+        },
+    },
+    {
+        "id": "clothes_dryer_vented",
+        "label": "Vented clothes dryer",
+        "description": (
+            "A batch clothes dryer with a heating element, drum motor and blower. Hot moist air is "
+            "exhausted outside, carrying most of the electrical heat with it. Drawing replacement air "
+            "from outside can make the net effect on the house a heat loss."
+        ),
+        "energy_profile": "cycle",
+        "heat_profile": "vented_dryer",
+        "heat_source": False,
+        "power": _dryer_power(
+            running_w=3000.0,
+            surge_w=600.0,
+            stages=[
+                ("heat", "Heating", 4500.0, 1200.0),
+                ("tumble", "Tumbling", 350.0, 1800.0),
+                ("cool_down", "Cool-down", 250.0, 600.0),
+            ],
+            period_s=3600.0,
+        ),
+        "parameters": {
+            "cycle_duration_minutes": _parameter(
+                "Typical cycle length",
+                default=60.0,
+                description="Approximate run time of one full drying program.",
+                unit="min",
+                minimum=10.0,
+                maximum=360.0,
+                step=5.0,
+            ),
+            "exhaust_destination": _parameter(
+                "Exhaust destination",
+                kind="select",
+                default="outside",
+                description="Where the hot moist exhaust air goes. Exhausting into the room adds heat and moisture.",
+                options=["outside", "room"],
+            ),
+            "heat_fraction": _parameter(
+                "Heat to room share",
+                default=0.2,
+                description=(
+                    "Share of electrical input left in the room before replacement-air losses. "
+                    "Exhausting room air can make the net effect a heat loss."
+                ),
+                unit="ratio",
+                minimum=0.0,
+                maximum=1.0,
+                step=0.05,
+            ),
+        },
+        "entities": {
+            **_control_entities("Switch or state entity for the clothes dryer."),
+            "energy_entity": _entity("Energy sensor", purpose="energy"),
+            "cycle_state_entity": _entity(
+                "Cycle running state",
+                purpose="axis_categorical",
+                description="Optional switch or sensor that says when a drying cycle is active.",
+            ),
+        },
+    },
+    {
+        "id": "clothes_dryer_condenser",
+        "label": "Condensing clothes dryer",
+        "description": (
+            "A batch electric clothes dryer that recirculates air through a condenser. The heating "
+            "element and motor consume electricity, most heat stays indoors, and moisture is drained "
+            "or collected in a tank. A tank left indoors returns that moisture to the room."
+        ),
+        "energy_profile": "cycle",
+        "heat_profile": "condensing_dryer",
+        "heat_source": True,
+        "power": _dryer_power(
+            running_w=2500.0,
+            surge_w=600.0,
+            stages=[
+                ("heat", "Heating", 3500.0, 1500.0),
+                ("tumble", "Tumbling", 350.0, 2100.0),
+                ("cool_down", "Cool-down", 250.0, 600.0),
+            ],
+            period_s=4200.0,
+        ),
+        "parameters": {
+            "cycle_duration_minutes": _parameter(
+                "Typical cycle length",
+                default=70.0,
+                description="Approximate run time of one full drying program.",
+                unit="min",
+                minimum=10.0,
+                maximum=360.0,
+                step=5.0,
+            ),
+            "heat_fraction": _parameter(
+                "Heat to room share",
+                default=0.95,
+                description="Share of electrical input retained as room heat. Condensing moisture returns its heat indoors.",
+                unit="ratio",
+                minimum=0.0,
+                maximum=1.0,
+                step=0.05,
+            ),
+            "moisture_destination": _parameter(
+                "Moisture destination",
+                kind="select",
+                default="drain",
+                description="Where condensed water goes. A tank left indoors returns moisture to the room.",
+                options=["drain", "tank"],
+            ),
+        },
+        "entities": {
+            **_control_entities("Switch or state entity for the clothes dryer."),
+            "energy_entity": _entity("Energy sensor", purpose="energy"),
+            "cycle_state_entity": _entity(
+                "Cycle running state",
+                purpose="axis_categorical",
+                description="Optional switch or sensor that says when a drying cycle is active.",
+            ),
+        },
+    },
+    {
+        "id": "clothes_dryer_heat_pump",
+        "label": "Heat-pump clothes dryer",
+        "description": (
+            "A batch clothes dryer with a compressor and fans. It recovers heat inside the drying "
+            "loop, so its drying efficiency is not a space-heating COP. Most electrical input becomes "
+            "room heat, and moisture is drained or collected in a tank."
+        ),
+        "energy_profile": "cycle",
+        "heat_profile": "heat_pump_dryer",
+        "heat_source": True,
+        "power": _dryer_power(
+            running_w=700.0,
+            surge_w=600.0,
+            stages=[
+                ("heat", "Heating", 900.0, 2700.0),
+                ("tumble", "Tumbling", 500.0, 2700.0),
+                ("cool_down", "Cool-down", 300.0, 600.0),
+            ],
+            period_s=6000.0,
+        ),
+        "parameters": {
+            "cycle_duration_minutes": _parameter(
+                "Typical cycle length",
+                default=100.0,
+                description="Approximate run time of one full drying program.",
+                unit="min",
+                minimum=10.0,
+                maximum=360.0,
+                step=5.0,
+            ),
+            "heat_fraction": _parameter(
+                "Heat to room share",
+                default=0.95,
+                description=(
+                    "Share of electrical input retained as room heat. Drying performance is not a "
+                    "space-heating COP."
+                ),
+                unit="ratio",
+                minimum=0.0,
+                maximum=1.0,
+                step=0.05,
+            ),
+            "moisture_destination": _parameter(
+                "Moisture destination",
+                kind="select",
+                default="drain",
+                description="Where condensed water goes. A tank left indoors returns moisture to the room.",
+                options=["drain", "tank"],
+            ),
+        },
+        "entities": {
+            **_control_entities("Switch or state entity for the clothes dryer."),
+            "energy_entity": _entity("Energy sensor", purpose="energy"),
+            "cycle_state_entity": _entity(
+                "Cycle running state",
+                purpose="axis_categorical",
+                description="Optional switch or sensor that says when a drying cycle is active.",
+            ),
+        },
+    },
+    {
+        "id": "dehumidifier_refrigerative",
+        "label": "Refrigerative dehumidifier",
+        "description": (
+            "A compressor-driven dehumidifier with a fan. The compressor cycles on a humidistat, "
+            "condenses water from the air and rejects electrical input plus condensation heat into "
+            "the room. Moisture is drained or collected in a tank."
+        ),
+        "energy_profile": "cycling_compressor",
+        "heat_profile": "refrigerative_dehumidifier",
+        "heat_source": True,
+        "power": _refrigerative_dehumidifier_power(period_s=1800.0, duty=0.5),
+        "parameters": {
+            "running_power_w": _parameter(
+                "Dehumidifying power",
+                default=250.0,
+                description="Typical electrical input while the compressor and fan run.",
+                unit="W",
+                minimum=0.0,
+                maximum=10000.0,
+                step=10.0,
+            ),
+            "heat_fraction": _parameter(
+                "Heat to room share",
+                default=1.0,
+                description=(
+                    "Share of electrical input rejected into the room. Condensing water also releases "
+                    "latent heat from the air."
+                ),
+                unit="ratio",
+                minimum=0.0,
+                maximum=1.0,
+                step=0.05,
+            ),
+            "moisture_removal_l_per_hour": _parameter(
+                "Moisture removal",
+                default=1.5,
+                description="Typical water removed while the compressor is running.",
+                unit="L/h",
+                minimum=0.0,
+                maximum=20.0,
+                step=0.1,
+            ),
+            "compressor_duty": _parameter(
+                "Typical compressor duty",
+                default=0.5,
+                description="Average running fraction used before measured history exists.",
+                unit="ratio",
+                minimum=0.0,
+                maximum=1.0,
+                step=0.05,
+            ),
+            "cycling_period_minutes": _parameter(
+                "Typical cycle period",
+                default=30.0,
+                description="Approximate full on/off cycle length for transient heat and moisture timing.",
+                unit="min",
+                minimum=1.0,
+                maximum=240.0,
+                step=1.0,
+            ),
+            "moisture_destination": _parameter(
+                "Moisture destination",
+                kind="select",
+                default="drain",
+                description="Where condensed water goes. A tank left indoors returns moisture to the room.",
+                options=["drain", "tank"],
+            ),
+        },
+        "entities": {
+            **_control_entities("Dehumidifier switch or state entity."),
+            "energy_entity": _entity("Energy sensor", purpose="energy"),
+            "compressor_entity": _entity(
+                "Compressor running state",
+                purpose="axis_categorical",
+                description="Optional switch or sensor that says when the compressor is running.",
+            ),
+        },
+    },
+    {
+        "id": "dehumidifier_desiccant",
+        "label": "Desiccant dehumidifier",
+        "description": (
+            "A heater, rotor motor and fans that dry process air with a desiccant wheel. Process air "
+            "returns warmer and drier to the room, while warm moist regeneration air must exhaust "
+            "outside. Only part of the electrical input becomes room heat."
+        ),
+        "energy_profile": "on_off",
+        "heat_profile": "desiccant_dehumidifier",
+        "heat_source": True,
+        "power": _desiccant_dehumidifier_power(),
+        "parameters": {
+            "running_power_w": _parameter(
+                "Regenerating power",
+                default=600.0,
+                description="Typical electrical input while the heater, rotor and fans run.",
+                unit="W",
+                minimum=0.0,
+                maximum=10000.0,
+                step=10.0,
+            ),
+            "heat_fraction": _parameter(
+                "Heat to room share",
+                default=0.6,
+                description=(
+                    "Share of electrical input left in the room. The rest leaves with the warm, "
+                    "moist regeneration exhaust."
+                ),
+                unit="ratio",
+                minimum=0.0,
+                maximum=1.0,
+                step=0.05,
+            ),
+            "moisture_removal_l_per_hour": _parameter(
+                "Moisture removal",
+                default=0.7,
+                description="Typical water removed while the desiccant unit is regenerating.",
+                unit="L/h",
+                minimum=0.0,
+                maximum=20.0,
+                step=0.1,
+            ),
+        },
+        "entities": {
+            **_control_entities("Desiccant dehumidifier switch or state entity."),
+            "energy_entity": _entity("Energy sensor", purpose="energy"),
         },
     },
     {
